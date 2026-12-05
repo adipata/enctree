@@ -19,6 +19,7 @@ pub mod jose;
 pub mod kmip;
 #[cfg(feature = "ber")]
 pub mod schema;
+pub mod user;
 
 use std::hash::{Hash, Hasher};
 

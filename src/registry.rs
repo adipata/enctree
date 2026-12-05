@@ -73,6 +73,13 @@ impl Registry {
         }
     }
 
+    /// Adds interpreters to the built-in ones: those of the user's
+    /// schemas. Where two are as sure of what a document is, the one
+    /// added last is believed.
+    pub fn add_interpreters(&mut self, interpreters: Vec<Box<dyn Interpreter>>) {
+        self.interpreters.extend(interpreters);
+    }
+
     pub fn formats(&self) -> impl Iterator<Item = &dyn Format> {
         self.formats.iter().map(|f| f.as_ref())
     }
