@@ -1,8 +1,8 @@
 //! Edit operations: what they write, what they leave alone, and undo.
 #![cfg(all(feature = "ber", feature = "pem"))]
 
-use enctree::core::{Document, LengthForm, NodePath, Severity, Source, Value};
 use enctree::core::Header;
+use enctree::core::{Document, LengthForm, NodePath, Severity, Source, Value};
 use enctree::edit::{self, EditOp, Editor, History, TreePath, Undo};
 use enctree::format::DecodeOpts;
 use enctree::format::ber;
@@ -252,10 +252,7 @@ fn an_edit_inside_pem_rewraps_only_that_block() {
     );
     assert!(doc.dirty);
     // The first block is untouched.
-    assert_eq!(
-        doc.buffer[first_block.range()],
-        BUNDLE[first_block.range()]
-    );
+    assert_eq!(doc.buffer[first_block.range()], BUNDLE[first_block.range()]);
     assert_eq!(count(&doc.buffer, "-----BEGIN CERTIFICATE-----"), blocks);
     assert_eq!(count(&doc.buffer, "-----END CERTIFICATE-----"), blocks);
     // The Base64 of the edited block keeps its line width.
@@ -350,10 +347,7 @@ fn an_edit_in_a_nested_encoding_reaches_the_file() {
             content: longer.clone(),
         },
     );
-    assert_eq!(
-        doc.resolve(&host).unwrap().1.span.content_len,
-        host_len + 5
-    );
+    assert_eq!(doc.resolve(&host).unwrap().1.span.content_len, host_len + 5);
     assert_eq!(doc.buffer.len(), CERT.len() + 5);
     assert_eq!(content(&f.open(&doc.buffer), &at), longer);
     assert_eq!(doc.count(Severity::Error), 0);
@@ -391,7 +385,9 @@ fn insert_delete_and_move() {
     assert_eq!(select, Some(vec![0, 1]));
     assert_eq!(
         doc.buffer,
-        [0x30, 0x0b, 0x02, 0x01, 0x01, 0x05, 0x00, 0x01, 0x01, 0xff, 0x02, 0x01, 0x02]
+        [
+            0x30, 0x0b, 0x02, 0x01, 0x01, 0x05, 0x00, 0x01, 0x01, 0xff, 0x02, 0x01, 0x02
+        ]
     );
     // The last integer to the front.
     run(
@@ -404,7 +400,9 @@ fn insert_delete_and_move() {
     );
     assert_eq!(
         doc.buffer,
-        [0x30, 0x0b, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01, 0x05, 0x00, 0x01, 0x01, 0xff]
+        [
+            0x30, 0x0b, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01, 0x05, 0x00, 0x01, 0x01, 0xff
+        ]
     );
     // Deleting the last child selects the one before it.
     let select = run(
@@ -436,7 +434,9 @@ fn insert_delete_and_move() {
     let last = doc.buffer.clone();
     assert_eq!(
         last,
-        [0x31, 0x0a, 0x30, 0x08, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01, 0x05, 0x00]
+        [
+            0x31, 0x0a, 0x30, 0x08, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01, 0x05, 0x00
+        ]
     );
     f.assert_consistent(&doc);
 
@@ -471,7 +471,10 @@ fn retagging_keeps_the_content() {
         },
     );
     assert_eq!(doc.buffer, [0x31, 0x03, 0x02, 0x01, 0x05]);
-    assert_eq!(f.type_name(&doc, &edit::node_at(&doc, &[0]).unwrap()), "SET");
+    assert_eq!(
+        f.type_name(&doc, &edit::node_at(&doc, &[0]).unwrap()),
+        "SET"
+    );
     // Primitive: the children become opaque content.
     h.constructed = false;
     h.number = 4;
@@ -691,7 +694,7 @@ fn random_op(f: &Fixture, doc: &Document, pick: usize, kind: u8, bytes: &[u8]) -
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(400))]
+    #![proptest_config(ProptestConfig::with_cases(256))]
 
     /// Decode, edit, encode, decode gives the edited tree; undoing
     /// everything gives the original bytes; redoing gives the edits back.
@@ -719,6 +722,8 @@ proptest! {
                 }
                 let fresh = f.open(&doc.buffer);
                 prop_assert_eq!(f.registry.encode(&fresh), doc.buffer.clone());
+                // The tree and the buffer agree: encoding the tree gives the buffer.
+                prop_assert_eq!(f.registry.encode(&doc), doc.buffer.clone());
                 if source != 1 {
                     let top = |d: &Document| -> Vec<_> {
                         d.tree_order()

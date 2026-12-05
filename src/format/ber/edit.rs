@@ -187,7 +187,9 @@ fn parse_text(h: &BerHeader, text: &str) -> Result<Vec<u8>, EditError> {
     };
     let name = universal_name(h.number).unwrap_or("string");
     let latin1 = |text: &str| -> Option<Vec<u8>> {
-        text.chars().map(|c| u8::try_from(u32::from(c)).ok()).collect()
+        text.chars()
+            .map(|c| u8::try_from(u32::from(c)).ok())
+            .collect()
     };
     let allowed = |c: char| match charset {
         Charset::Numeric => c.is_ascii_digit() || c == ' ',
@@ -249,7 +251,9 @@ fn parse_oid(text: &str, relative: bool) -> Result<Vec<u8>, String> {
         let packed = second
             .checked_add(first * 40)
             .ok_or("the second arc is too large")?;
-        std::iter::once(packed).chain(rest.iter().copied()).collect()
+        std::iter::once(packed)
+            .chain(rest.iter().copied())
+            .collect()
     };
     let mut out = Vec::new();
     for sub in subidentifiers {
@@ -422,7 +426,8 @@ fn parse_tag(current: &BerHeader, text: &str) -> Result<BerHeader, String> {
     } else {
         let squeeze = |s: &str| s.replace([' ', '-', '_'], "").to_ascii_lowercase();
         let wanted = squeeze(tag);
-        let found = (1..=36u64).find(|&n| universal_name(n).is_some_and(|name| squeeze(name) == wanted));
+        let found =
+            (1..=36u64).find(|&n| universal_name(n).is_some_and(|name| squeeze(name) == wanted));
         match found {
             Some(n) => (TagClass::Universal, n),
             None => {
@@ -479,12 +484,7 @@ pub fn retag(doc: &Document, id: NodeId, header: &Header) -> Option<Vec<u8>> {
 
 /// The node's header for a new content length: identifier octets as they
 /// are in the buffer, length in its recorded form where it fits.
-pub fn rewrite_header(
-    doc: &Document,
-    id: NodeId,
-    content_len: usize,
-    out: &mut Vec<u8>,
-) -> Header {
+pub fn rewrite_header(doc: &Document, id: NodeId, content_len: usize, out: &mut Vec<u8>) -> Header {
     let node = doc.node(id);
     let old = &doc.buffer[node.span.header()];
     match node.header {
@@ -500,10 +500,14 @@ pub fn rewrite_header(
             // new length is written the plain way too, so that DER stays
             // DER. A padded long form is kept.
             let needed = (usize::BITS - node.span.content_len.leading_zeros()).div_ceil(8);
-            let plain = node.span.content_len >= 0x80
-                && h.length_form == LengthForm::Long(needed as u8);
+            let plain =
+                node.span.content_len >= 0x80 && h.length_form == LengthForm::Long(needed as u8);
             let style = BerHeader {
-                length_form: if plain { LengthForm::Short } else { h.length_form },
+                length_form: if plain {
+                    LengthForm::Short
+                } else {
+                    h.length_form
+                },
                 ..h
             };
             let length_form = write_length(&style, content_len, out);
@@ -577,7 +581,10 @@ pub fn templates() -> Vec<Template> {
         ("PrintableString", tlv(0x13, &[])),
         ("IA5String", tlv(0x16, &[])),
         ("UTCTime", tlv(0x17, utc.as_bytes())),
-        ("GeneralizedTime", tlv(0x18, format_time(now, true).as_bytes())),
+        (
+            "GeneralizedTime",
+            tlv(0x18, format_time(now, true).as_bytes()),
+        ),
         ("ENUMERATED", tlv(0x0a, &[0])),
         ("[0] constructed", tlv(0xa0, &[])),
         ("[0] primitive", tlv(0x80, &[])),
@@ -643,8 +650,16 @@ mod tests {
             parse_time("2026-01-31T12:00Z", true).unwrap(),
             b"20260131120000Z"
         );
-        assert_eq!(parse_time("260131120000Z", false).unwrap(), b"260131120000Z");
-        assert!(parse_time("2026-02-30 00:00", false).unwrap_err().forced.is_none());
+        assert_eq!(
+            parse_time("260131120000Z", false).unwrap(),
+            b"260131120000Z"
+        );
+        assert!(
+            parse_time("2026-02-30 00:00", false)
+                .unwrap_err()
+                .forced
+                .is_none()
+        );
         assert!(parse_time("2050-01-01 00:00", false).is_err());
         assert!(parse_time("2050-01-01 00:00", true).is_ok());
         // Malformed, but it can be written.
@@ -654,7 +669,10 @@ mod tests {
 
     #[test]
     fn strings() {
-        assert_eq!(parse_text(&header(19), "Example CA").unwrap(), b"Example CA");
+        assert_eq!(
+            parse_text(&header(19), "Example CA").unwrap(),
+            b"Example CA"
+        );
         let error = parse_text(&header(19), "a@b").unwrap_err();
         assert_eq!(error.forced, Some(Edit::Content(b"a@b".to_vec())));
         assert!(parse_text(&header(19), "€").unwrap_err().forced.is_none());

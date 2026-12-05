@@ -25,6 +25,27 @@ pub const PEM_STYLE: TextStyle = TextStyle {
 pub struct Base64;
 pub struct Base64Url;
 
+/// A PEM block in the usual layout: 64 characters per line.
+pub fn pem_block(label: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut out = format!("-----BEGIN {label}-----\n").into_bytes();
+    out.extend(Base64.encode(bytes, &PEM_STYLE));
+    out.extend(format!("-----END {label}-----\n").into_bytes());
+    out
+}
+
+/// Why a label cannot be written on a PEM boundary line, if it cannot.
+pub fn pem_label_problem(label: &str) -> Option<&'static str> {
+    if label.contains("-----") {
+        Some("a label cannot contain -----")
+    } else if !label.chars().all(|c| (' '..='~').contains(&c)) {
+        Some("a label is printable ASCII")
+    } else if label != label.trim() {
+        Some("a label does not start or end with a space")
+    } else {
+        None
+    }
+}
+
 fn engine(alphabet: &Alphabet, padding: bool) -> GeneralPurpose {
     // Trailing bits that are not zero are accepted on input: tools produce
     // them and the bytes are still unambiguous.

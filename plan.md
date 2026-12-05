@@ -268,6 +268,7 @@ cursor in the hex pane selects the deepest node covering that byte.
 | `Tab` | Cycle focus: tree, detail, hex |
 | `Alt+←` `Alt+→`, `Alt+1`..`9` | Switch file |
 | `Ctrl+O` `Ctrl+N` `Ctrl+S` `Ctrl+W` | Open, new, save, close |
+| `S` | Save as: choose a name and an encoding (binary, PEM, Base64, hex) |
 | `Enter` / `e` | Edit with the default editor for this node |
 | `E` | Choose editor (hex, text, number, ...) |
 | `a` / `i` / `o` | Add child / insert sibling before / insert sibling after |

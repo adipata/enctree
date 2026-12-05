@@ -217,6 +217,10 @@ pub trait Format: Sync {
     fn has_tag_editor(&self, _doc: &Document, _id: NodeId) -> bool {
         false
     }
+    /// What to type into an editor of this kind.
+    fn edit_hint(&self, kind: EditorKind) -> &'static str {
+        kind.hint()
+    }
     /// What an editor of this kind starts with.
     fn edit_text(&self, _doc: &Document, _id: NodeId, _kind: EditorKind) -> String {
         String::new()

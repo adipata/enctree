@@ -11,7 +11,7 @@ use crate::core::{
 use crate::format::{
     ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, encode_flat,
 };
-use crate::wrap::{self, Transform};
+use crate::wrap;
 
 pub const ID: FormatId = FormatId("pem");
 
@@ -64,26 +64,7 @@ pub fn block_label(doc: &Document, id: NodeId) -> Option<&str> {
     boundary(first, "BEGIN")
 }
 
-/// A block in the usual layout: 64 characters per line.
-pub fn encode_block(label: &str, bytes: &[u8]) -> Vec<u8> {
-    let mut out = format!("-----BEGIN {label}-----\n").into_bytes();
-    out.extend(wrap::base64::Base64.encode(bytes, &wrap::base64::PEM_STYLE));
-    out.extend(format!("-----END {label}-----\n").into_bytes());
-    out
-}
-
-/// Whether a label can be written on a boundary line.
-pub fn label_problem(label: &str) -> Option<&'static str> {
-    if label.contains("-----") {
-        Some("a label cannot contain -----")
-    } else if !label.chars().all(|c| (' '..='~').contains(&c)) {
-        Some("a label is printable ASCII")
-    } else if label != label.trim() {
-        Some("a label does not start or end with a space")
-    } else {
-        None
-    }
-}
+pub use crate::wrap::base64::{pem_block as encode_block, pem_label_problem as label_problem};
 
 /// The block with another label on its BEGIN and END lines.
 fn relabel(doc: &Document, id: NodeId, label: &str) -> Option<Vec<u8>> {
@@ -350,6 +331,13 @@ impl Format for Pem {
     /// The "tag" of a block is its label.
     fn has_tag_editor(&self, doc: &Document, id: NodeId) -> bool {
         doc.node(id).header == Header::PemBlock
+    }
+
+    fn edit_hint(&self, kind: EditorKind) -> &'static str {
+        match kind {
+            EditorKind::Tag => "the label of the block, e.g. CERTIFICATE",
+            other => other.hint(),
+        }
     }
 
     fn edit_text(&self, doc: &Document, id: NodeId, kind: EditorKind) -> String {

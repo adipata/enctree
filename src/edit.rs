@@ -16,7 +16,8 @@
 use std::collections::HashMap;
 
 use crate::core::{
-    Confidence, Document, FormatId, Header, Node, NodeId, NodePath, Origin, Span, Value, WrapperId,
+    Confidence, Document, Embedded, FormatId, Header, Node, NodeId, NodePath, Origin, Span, Step,
+    Value,
 };
 use crate::format::{DecodeOpts, Format};
 use crate::registry::{Candidate, Registry};
@@ -119,13 +120,15 @@ struct Restore {
     embeds: HashMap<TreePath, Reading>,
 }
 
-/// How the content of a node was read as a nested document.
-type Reading = (Option<WrapperId>, FormatId, Origin);
+/// How the content of a node was read as a nested document: through which
+/// text encodings in which layout, as what, and on whose word. The layout
+/// cannot always be told from the text (Base64 of a length that needs no
+/// padding does not say whether padding is written).
+type Reading = (Vec<Step>, FormatId, Origin);
 
 fn reading(node: &Node) -> Option<Reading> {
     let embedded = node.embedded.as_ref()?;
-    let wrapper = embedded.steps.first().map(|step| step.wrapper);
-    Some((wrapper, embedded.doc.format, embedded.origin))
+    Some((embedded.steps.clone(), embedded.doc.format, embedded.origin))
 }
 
 /// The nested documents in the subtrees at `roots`, by position.
@@ -188,11 +191,15 @@ fn site(doc: &Document, parent: &[usize]) -> Result<Site, String> {
     }
 }
 
-/// The format of the layer that children of `parent` are in.
-pub fn site_format(doc: &Document, parent: &[usize]) -> Result<FormatId, String> {
+/// Where children of `parent` live: the layer, and the node in it that
+/// holds them (`None` for the top of the layer).
+pub fn resolve_site<'a>(
+    doc: &'a Document,
+    parent: &[usize],
+) -> Result<(&'a Document, Option<NodeId>), String> {
     let site = site(doc, parent)?;
     let layer = doc.layer(&site.hosts).ok_or("no such node")?;
-    Ok(layer.format)
+    Ok((layer, site.parent))
 }
 
 /// Number of children under `parent`.
@@ -310,7 +317,9 @@ fn graft(layer: &mut Document, fragment: Document, parent: Option<NodeId>) -> Ve
     for &id in &ids {
         let node = &mut layer.nodes[id];
         node.span.offset += base;
-        node.modified = true;
+        // The roots are what the edit wrote; below them nothing changed
+        // when a node was only given another tag.
+        node.modified = node.parent.is_none();
         node.parent = node.parent.map(map).or(parent);
         for child in &mut node.children {
             *child = map(*child);
@@ -496,22 +505,50 @@ impl Editor<'_> {
                 continue;
             };
             let current = doc.resolve(&node).and_then(|(_, n)| reading(n));
-            let wanted = embeds.get(&path).copied();
-            if current != wanted
+            let wanted = embeds.get(&path);
+            if current.as_ref() != wanted
                 && let Some(layer) = doc.layer_mut(&node.hosts)
             {
+                let wrapper = |steps: &[Step]| steps.first().map(|step| step.wrapper);
+                let same_reading = |(steps, format, origin): &Reading| {
+                    current.as_ref().is_some_and(|(s, f, o)| {
+                        wrapper(s) == wrapper(steps) && f == format && o == origin
+                    })
+                };
                 match wanted {
-                    Some((wrapper, format, origin)) => {
+                    Some(reading @ (steps, format, origin)) => {
                         let candidate = Candidate {
-                            wrapper,
-                            format,
+                            wrapper: wrapper(steps),
+                            format: *format,
                             confidence: Confidence::None,
                         };
                         // Content the reading no longer applies to stays
                         // as decoding left it.
-                        let _ = self
-                            .registry
-                            .embed(layer, node.id, &candidate, origin, self.opts);
+                        let read = same_reading(reading)
+                            || self
+                                .registry
+                                .embed(layer, node.id, &candidate, *origin, self.opts)
+                                .is_ok();
+                        if read && let Some(embedded) = &mut layer.nodes[node.id].embedded {
+                            embedded.steps = steps.clone();
+                        } else if !read {
+                            // No text decodes to nothing, so a document
+                            // that was emptied is put back as such.
+                            let skip = layer.nodes[node.id].payload_skip();
+                            let blank = layer
+                                .content(node.id)
+                                .get(skip..)
+                                .is_none_or(|p| p.trim_ascii().is_empty());
+                            if blank && layer.nodes[node.id].children.is_empty() {
+                                layer.nodes[node.id].embedded = Some(Embedded {
+                                    skip,
+                                    steps: steps.clone(),
+                                    doc: Box::new(self.registry.new_document(*format)),
+                                    origin: *origin,
+                                });
+                                layer.finish();
+                            }
+                        }
                     }
                     None => {
                         self.registry.unembed(layer, node.id);
@@ -533,8 +570,10 @@ impl Editor<'_> {
             EditOp::SetValue { at, content } => {
                 let path = node_at(doc, at).ok_or("no such node")?;
                 let (layer, node) = doc.resolve(&path).ok_or("no such node")?;
-                if !node.children.is_empty() {
-                    return Err("the node has elements of its own; edit those".to_string());
+                // Also when it has none yet: a container has no content of
+                // its own.
+                if node.value == Value::Container {
+                    return Err("the node holds elements, not a value; edit those".to_string());
                 }
                 let (bytes, _) = with_content(self.format(layer)?, layer, path.id, content);
                 let (index, parent) = at.split_last().ok_or("no such node")?;
@@ -593,7 +632,10 @@ impl Editor<'_> {
         let child = |i: usize| parent.iter().copied().chain([i]).collect::<TreePath>();
         let mut headers = Vec::new();
         headers_above(doc, parent, &mut headers);
-        let embeds = embeds_under(doc, (index..index.saturating_add(count)).map(child).collect());
+        let embeds = embeds_under(
+            doc,
+            (index..index.saturating_add(count)).map(child).collect(),
+        );
         let site = site(doc, parent)?;
         let layer = doc.layer_mut(&site.hosts).ok_or("no such node")?;
         let format = self.format(layer)?;
@@ -766,13 +808,13 @@ impl Editor<'_> {
             if index > siblings(layer, target.parent).len() {
                 return Err("no such position".to_string());
             }
-            if let Some(p) = target.parent {
-                if layer.nodes[p].value != Value::Container {
-                    return Err(format!(
-                        "{} cannot hold other elements",
-                        self.format(layer)?.type_name(layer, p)
-                    ));
-                }
+            if let Some(p) = target.parent
+                && layer.nodes[p].value != Value::Container
+            {
+                return Err(format!(
+                    "{} cannot hold other elements",
+                    self.format(layer)?.type_name(layer, p)
+                ));
             }
             Ok(target)
         });
@@ -877,6 +919,16 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
+    }
+
+    /// The operation an undo would apply.
+    pub fn next_undo(&self) -> Option<&EditOp> {
+        self.undo.last().map(|undo| &undo.op)
+    }
+
+    /// The operation a redo would apply.
+    pub fn next_redo(&self) -> Option<&EditOp> {
+        self.redo.last().map(|undo| &undo.op)
     }
 
     pub fn clear(&mut self) {
