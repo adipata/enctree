@@ -334,45 +334,48 @@ fn graft(layer: &mut Document, fragment: Document, parent: Option<NodeId>) -> Ve
 
 /// Writes a layer out after a change: a new buffer, and spans that refer
 /// to it. Nodes without children are copied as they are; a node with
-/// children gets a new header when the length of its content changed.
+/// children gets a new header when the length of its content changed, or
+/// when the format says the header no longer fits what the node holds. The
+/// format may also give a node other closing bytes.
 fn commit(format: &dyn Format, doc: &mut Document) {
     let order = doc.tree_order();
     let mut content_len: HashMap<NodeId, usize> = HashMap::new();
-    let mut headers: HashMap<NodeId, (Vec<u8>, Header)> = HashMap::new();
+    let mut headers: HashMap<NodeId, Vec<u8>> = HashMap::new();
+    let mut trailers: HashMap<NodeId, Vec<u8>> = HashMap::new();
     for &id in order.iter().rev() {
         let node = &doc.nodes[id];
         // A container is written from its children even when it has none
         // left; anything else is copied.
-        if node.value != Value::Container {
-            continue;
+        if node.value == Value::Container {
+            let len: usize = node
+                .children
+                .iter()
+                .map(|c| {
+                    let span = doc.nodes[*c].span;
+                    headers.get(c).map_or(span.header_len, |h| h.len())
+                        + content_len.get(c).copied().unwrap_or(span.content_len)
+                        + trailers.get(c).map_or(span.trailer_len, |t| t.len())
+                })
+                .sum();
+            if len != node.span.content_len || format.header_stale(doc, id) {
+                let mut bytes = Vec::new();
+                let header = format.write_header(doc, id, len, &mut bytes);
+                // Set at once: the closing bytes depend on it.
+                doc.nodes[id].header = header;
+                headers.insert(id, bytes);
+            }
+            content_len.insert(id, len);
         }
-        let len: usize = node
-            .children
-            .iter()
-            .map(|c| {
-                let span = doc.nodes[*c].span;
-                match content_len.get(c) {
-                    Some(len) => {
-                        let header = headers.get(c).map_or(span.header_len, |(h, _)| h.len());
-                        header + len + span.trailer_len
-                    }
-                    None => span.total_len(),
-                }
-            })
-            .sum();
-        if len != node.span.content_len {
-            let mut bytes = Vec::new();
-            let header = format.write_header(doc, id, len, &mut bytes);
-            headers.insert(id, (bytes, header));
+        if let Some(trailer) = format.trailer(doc, id) {
+            trailers.insert(id, trailer);
         }
-        content_len.insert(id, len);
     }
 
     enum Step {
         Open(NodeId),
-        /// The trailer of a node with children, as a range of the old
-        /// buffer.
-        Close(std::ops::Range<usize>),
+        /// The trailer of a node with children: the node whose new closing
+        /// bytes to write, or a range of the old buffer.
+        Close(Option<NodeId>, std::ops::Range<usize>),
     }
     let old = std::mem::take(&mut doc.buffer);
     let mut out = Vec::with_capacity(old.len());
@@ -380,27 +383,37 @@ fn commit(format: &dyn Format, doc: &mut Document) {
     while let Some(step) = stack.pop() {
         let id = match step {
             Step::Open(id) => id,
-            Step::Close(trailer) => {
-                out.extend_from_slice(&old[trailer]);
+            Step::Close(node, range) => {
+                match node.and_then(|id| trailers.get(&id)) {
+                    Some(bytes) => out.extend_from_slice(bytes),
+                    None => out.extend_from_slice(&old[range]),
+                }
                 continue;
             }
         };
         let start = out.len();
         let node = &mut doc.nodes[id];
         let before = node.span;
+        let trailer = trailers.get(&id);
+        if let Some(trailer) = trailer {
+            node.span.trailer_len = trailer.len();
+        }
         match content_len.get(&id) {
-            None => out.extend_from_slice(&old[before.range()]),
+            None => match trailer {
+                Some(trailer) => {
+                    out.extend_from_slice(&old[before.offset..before.content().end]);
+                    out.extend_from_slice(trailer);
+                }
+                None => out.extend_from_slice(&old[before.range()]),
+            },
             Some(&len) => {
                 match headers.get(&id) {
-                    Some((bytes, header)) => {
-                        out.extend_from_slice(bytes);
-                        node.header = *header;
-                    }
+                    Some(bytes) => out.extend_from_slice(bytes),
                     None => out.extend_from_slice(&old[before.header()]),
                 }
                 node.span.header_len = out.len() - start;
                 node.span.content_len = len;
-                stack.push(Step::Close(before.trailer()));
+                stack.push(Step::Close(trailer.map(|_| id), before.trailer()));
                 stack.extend(node.children.iter().rev().map(|&c| Step::Open(c)));
             }
         }
@@ -416,6 +429,17 @@ fn commit(format: &dyn Format, doc: &mut Document) {
     }
     doc.buffer = out;
     doc.finish();
+}
+
+/// Carries the setting of the outermost document to the documents nested
+/// in it.
+fn spread_canonical(doc: &mut Document, canonical: bool) {
+    doc.canonical = canonical;
+    for node in doc.nodes.items_mut() {
+        if let Some(embedded) = &mut node.embedded {
+            spread_canonical(&mut embedded.doc, canonical);
+        }
+    }
 }
 
 /// Gives a node without children new content. The new encoding goes to the
@@ -566,6 +590,8 @@ impl Editor<'_> {
         op: &EditOp,
         restore: Option<&Restore>,
     ) -> Result<Applied, String> {
+        let canonical = doc.canonical;
+        spread_canonical(doc, canonical);
         match op {
             EditOp::SetValue { at, content } => {
                 let path = node_at(doc, at).ok_or("no such node")?;
@@ -660,9 +686,23 @@ impl Editor<'_> {
                 format.type_name(layer, parent)
             ));
         }
-        if site.parent.is_none() {
-            tile_roots(layer);
+        let fixed = site.parent.and_then(|parent| {
+            let n = format.arity(layer, parent)?;
+            Some((n, format.type_name(layer, parent)))
+        });
+        let arity = |added: usize| match &fixed {
+            Some((n, name)) if current.len() - count + added != *n => Err(format!(
+                "{name} holds exactly {n} element{}",
+                if *n == 1 { "" } else { "s" }
+            )),
+            _ => Ok(()),
+        };
+        // An undo puts back what was there, whatever it was.
+        let guarded = restore.is_none();
+        if bytes.is_empty() && guarded {
+            arity(0)?;
         }
+        tile_roots(layer);
         let removed = &current[index..end];
         let old = match (removed.first(), removed.last()) {
             (Some(&first), Some(&last)) => {
@@ -676,8 +716,14 @@ impl Editor<'_> {
         if !bytes.is_empty() {
             let mut fragment = self
                 .registry
-                .decode_fragment(layer.format, bytes, self.opts, site.hosts.len())
+                .decode_under(layer, site.parent, bytes, self.opts, site.hosts.len())
                 .ok_or("no such format")?;
+            if guarded {
+                arity(fragment.roots.len())?;
+                for &root in &fragment.roots {
+                    format.accepts(layer, site.parent, &fragment.nodes[root])?;
+                }
+            }
             // Bytes that hold nothing (blank text) remove what they
             // replace; on their own they are nothing to insert.
             if fragment.roots.is_empty() && count == 0 {
@@ -729,7 +775,7 @@ impl Editor<'_> {
             let roots = (index..index + inserted).map(child).collect();
             self.reconcile(doc, roots, &restore.embeds);
         }
-        self.commit_chain(doc, &site.hosts);
+        self.commit_chain(doc, &site.hosts, restore.is_none());
 
         let op = match (inserted, old.is_empty()) {
             (0, _) => EditOp::Insert {
@@ -808,13 +854,26 @@ impl Editor<'_> {
             if index > siblings(layer, target.parent).len() {
                 return Err("no such position".to_string());
             }
+            let format = self.format(layer)?;
             if let Some(p) = target.parent
                 && layer.nodes[p].value != Value::Container
             {
                 return Err(format!(
                     "{} cannot hold other elements",
-                    self.format(layer)?.type_name(layer, p)
+                    format.type_name(layer, p)
                 ));
+            }
+            if target.parent != source.parent {
+                for holder in [source.parent, target.parent].into_iter().flatten() {
+                    if let Some(n) = format.arity(layer, holder) {
+                        return Err(format!(
+                            "{} holds exactly {n} element{}",
+                            format.type_name(layer, holder),
+                            if n == 1 { "" } else { "s" }
+                        ));
+                    }
+                }
+                format.accepts(layer, target.parent, &layer.nodes[path.id])?;
             }
             Ok(target)
         });
@@ -832,7 +891,7 @@ impl Editor<'_> {
         if let Some(restore) = restore {
             restore_headers(doc, &restore.headers);
         }
-        self.commit_chain(doc, &source.hosts);
+        self.commit_chain(doc, &source.hosts, restore.is_none());
 
         let now_at: TreePath = parent.iter().copied().chain([index]).collect();
         Ok(Applied {
@@ -852,8 +911,10 @@ impl Editor<'_> {
     }
 
     /// Writes out the layer reached through `hosts` and carries its bytes
-    /// outwards, layer by layer, to the outermost document.
-    fn commit_chain(&self, doc: &mut Document, hosts: &[NodeId]) {
+    /// outwards, layer by layer, to the outermost document. With `expand`,
+    /// nodes that now are ones the format knows to carry a document get
+    /// that document; an undo puts back what was recorded instead.
+    fn commit_chain(&self, doc: &mut Document, hosts: &[NodeId], expand: bool) {
         for depth in (0..=hosts.len()).rev() {
             let Some(layer) = doc.layer_mut(&hosts[..depth]) else {
                 continue;
@@ -862,6 +923,10 @@ impl Editor<'_> {
                 continue;
             };
             commit(format, layer);
+            self.registry.refresh(layer);
+            if expand {
+                self.registry.expand_missing(layer, self.opts, depth);
+            }
             if depth == 0 {
                 break;
             }

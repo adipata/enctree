@@ -29,6 +29,8 @@ pub(super) enum PickAction {
     Unembed(NodePath),
     /// Open an editor of this kind on a node.
     Editor(TreePath, EditorKind),
+    /// Select a node: from the list of problems.
+    Goto(NodePath),
     /// Create something from a template.
     Template {
         parent: TreePath,
@@ -137,6 +139,63 @@ impl Input {
         self.cursor += text.chars().count();
     }
 
+    /// `Tab` in the OID editor: completes what was typed to a name from
+    /// the registry, as far as the matches agree, and lists them.
+    fn complete_oid(&mut self) {
+        let matches = crate::oid::complete(&self.text);
+        let Some(first) = matches.first() else {
+            self.error = Some("no name in the registry matches".to_string());
+            return;
+        };
+        let typed = self.text.trim().to_ascii_lowercase();
+        let dotted = typed.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        // Only names that start with what was typed can extend it.
+        let starting: Vec<&str> = matches
+            .iter()
+            .map(|e| if dotted { e.oid } else { e.name })
+            .filter(|n| n.to_ascii_lowercase().starts_with(&typed))
+            .collect();
+        let completed = match starting.as_slice() {
+            [] => first.name.to_string(),
+            [only] => only.to_string(),
+            [head, rest @ ..] => {
+                let common = rest.iter().fold(head.len(), |len, other| {
+                    head.bytes()
+                        .zip(other.bytes())
+                        .take(len)
+                        .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .count()
+                });
+                head[..common].to_string()
+            }
+        };
+        if matches.len() == 1 || starting.len() == 1 {
+            self.error = None;
+            self.hint = format!("{}  {}", first.oid, first.description);
+        } else {
+            let shown: Vec<String> = matches
+                .iter()
+                .take(6)
+                .map(|e| {
+                    if dotted {
+                        format!("{} {}", e.oid, e.name)
+                    } else {
+                        e.name.to_string()
+                    }
+                })
+                .collect();
+            let more = if matches.len() > shown.len() {
+                ", …"
+            } else {
+                ""
+            };
+            self.error = None;
+            self.hint = format!("{}{more}", shown.join(", "));
+        }
+        self.cursor = completed.chars().count();
+        self.text = completed;
+    }
+
     /// Handles a key that changes the text or moves the cursor.
     fn edit(&mut self, key: KeyEvent) {
         let len = self.text.chars().count();
@@ -226,6 +285,28 @@ fn plural(n: usize, word: &str) -> String {
 
 fn child(parent: &[usize], index: usize) -> TreePath {
     parent.iter().copied().chain([index]).collect()
+}
+
+/// The operation that carries out what an editor produced for the node at
+/// `at`.
+fn op_for(edit: Edit, at: &[usize]) -> Option<EditOp> {
+    let (index, parent) = at.split_last()?;
+    Some(match edit {
+        Edit::Content(content) => EditOp::SetValue {
+            at: at.to_vec(),
+            content,
+        },
+        Edit::Header(header) => EditOp::SetHeader {
+            at: at.to_vec(),
+            header,
+        },
+        Edit::Node(bytes) => EditOp::ReplaceSubtree {
+            parent: parent.to_vec(),
+            index: *index,
+            count: 1,
+            bytes,
+        },
+    })
 }
 
 /// The node an operation rewrites in place, if it does.
@@ -399,9 +480,91 @@ impl App {
             KeyCode::Char('l') => self.ask_path("Load from file", Purpose::Load),
             KeyCode::Char('w') => self.ask_path("Write node to file", Purpose::Write),
             KeyCode::Char('S') => self.save_as(),
+            KeyCode::Char('c') => self.canonicalise(),
+            KeyCode::Char('C') => self.toggle_canonical(),
+            KeyCode::Char('v') => self.problems(),
             _ => return false,
         }
         true
+    }
+
+    /// `c`: rewrites the selected node and everything under it in the
+    /// canonical form of its format, as one edit.
+    fn canonicalise(&mut self) {
+        let Some((at, node)) = self.selection() else {
+            return;
+        };
+        let Some(view) = self.view() else { return };
+        let Some((layer, found)) = view.doc.resolve(&node) else {
+            return;
+        };
+        let Some(format) = self.registry.format(layer.format) else {
+            return;
+        };
+        let Some(bytes) = format.canonical(layer, node.id) else {
+            self.message = Some(format!("{} has no canonical form", format.name()));
+            return;
+        };
+        let form = format.rule_set().map_or("canonical form", |set| set.name);
+        let what = format.type_name(layer, node.id);
+        if bytes == layer.buffer[found.span.range()] {
+            self.message = Some(format!("{what} is already in {form}"));
+            return;
+        }
+        let Some(op) = op_for(Edit::Node(bytes), &at) else {
+            return;
+        };
+        if self.run_edit(op) {
+            self.message = Some(format!("{what} rewritten in {form}"));
+        }
+    }
+
+    /// `C`: whether new and changed nodes are written in canonical form
+    /// or keep the style they had.
+    fn toggle_canonical(&mut self) {
+        let Some(view) = self.view_mut() else { return };
+        view.doc.canonical = !view.doc.canonical;
+        self.message = Some(
+            if view.doc.canonical {
+                "new and changed nodes are written in canonical form (DER, deterministic CBOR)"
+            } else {
+                "new and changed nodes keep the style of the file"
+            }
+            .to_string(),
+        );
+    }
+
+    /// `v`: every diagnostic in the file as a list; choosing one selects
+    /// its node.
+    fn problems(&mut self) {
+        let Some(view) = self.view() else { return };
+        let mut items = Vec::new();
+        view.doc.walk(|path, layer, node| {
+            for d in &node.diagnostics {
+                let mut item = PickItem::new(
+                    format!("{} {}: {}", d.severity.label(), d.rule_id, d.message),
+                    PickAction::Goto(path.clone()),
+                );
+                item.note = self
+                    .registry
+                    .format(layer.format)
+                    .map_or("", |format| format.name());
+                items.push(item);
+            }
+        });
+        if items.is_empty() {
+            let checked = self
+                .registry
+                .rule_set_name(payload(&view.doc))
+                .map_or(String::new(), |name| format!("; checked against {name}"));
+            self.message = Some(format!("no problems found{checked}"));
+            return;
+        }
+        self.mode = Mode::Picker(Picker {
+            title: format!("Problems ({})", items.len()),
+            items,
+            selected: 0,
+        });
     }
 
     fn ask_path(&mut self, title: &str, purpose: Purpose) {
@@ -438,10 +601,11 @@ impl App {
         match kind {
             Some(EditorKind::Toggle) => {
                 match format.parse_edit(layer, node.id, EditorKind::Toggle, "") {
-                    Ok(Edit::Content(content)) => {
-                        self.run_edit(EditOp::SetValue { at, content });
+                    Ok(edit) => {
+                        if let Some(op) = op_for(edit, &at) {
+                            self.run_edit(op);
+                        }
                     }
-                    Ok(_) => {}
                     Err(error) => self.message = Some(error.message),
                 }
             }
@@ -481,10 +645,19 @@ impl App {
         if format.has_tag_editor(layer, node.id) {
             kinds.push(EditorKind::Tag);
         }
+        if format.notation().is_some() && !kinds.contains(&EditorKind::Notation) {
+            kinds.push(EditorKind::Notation);
+        }
         kinds.push(EditorKind::Raw);
         let items = kinds
             .into_iter()
-            .map(|kind| PickItem::new(kind.label(), PickAction::Editor(at.clone(), kind)))
+            .map(|kind| {
+                let label = match kind {
+                    EditorKind::Notation => format.notation().unwrap_or(kind.label()),
+                    _ => kind.label(),
+                };
+                PickItem::new(label, PickAction::Editor(at.clone(), kind))
+            })
             .collect();
         self.mode = Mode::Picker(Picker {
             title: format!("Edit {} as", format.type_name(layer, node.id)),
@@ -540,7 +713,11 @@ impl App {
             EditorKind::Raw => hex_text(&layer.buffer[found.span.range()]),
             _ => format.edit_text(layer, node.id, kind),
         };
-        let title = format!("{} · {}", format.type_name(layer, node.id), kind.label());
+        let label = match kind {
+            EditorKind::Notation => format.notation().unwrap_or(kind.label()),
+            _ => kind.label(),
+        };
+        let title = format!("{} · {label}", format.type_name(layer, node.id));
         let hint = format.edit_hint(kind);
         self.mode = Mode::Input(Input::new(title, hint, text, Purpose::Edit { at, kind }));
     }
@@ -1184,6 +1361,11 @@ impl App {
     pub(super) fn apply_edit_action(&mut self, action: PickAction) -> Option<PickAction> {
         match action {
             PickAction::Editor(at, kind) => self.open_editor(at, kind),
+            PickAction::Goto(path) => {
+                if let Some(view) = self.view_mut() {
+                    view.reveal(path);
+                }
+            }
             PickAction::Template {
                 parent,
                 index,
@@ -1269,6 +1451,18 @@ impl App {
                     self.mode = Mode::Input(input);
                 }
             }
+            KeyCode::Tab
+                if matches!(
+                    input.purpose,
+                    Purpose::Edit {
+                        kind: EditorKind::Oid,
+                        ..
+                    }
+                ) =>
+            {
+                input.complete_oid();
+                self.mode = Mode::Input(input);
+            }
             KeyCode::Char('v') if ctrl => {
                 if let Some(text) = self.clipboard.get() {
                     let line: String = text.chars().filter(|c| !c.is_control()).collect();
@@ -1324,23 +1518,7 @@ impl App {
                         None => return refuse(input, error.message),
                     },
                 };
-                let (index, parent) = at.split_last()?;
-                let op = match edit {
-                    Edit::Content(content) => EditOp::SetValue {
-                        at: at.clone(),
-                        content,
-                    },
-                    Edit::Header(header) => EditOp::SetHeader {
-                        at: at.clone(),
-                        header,
-                    },
-                    Edit::Node(bytes) => EditOp::ReplaceSubtree {
-                        parent: parent.to_vec(),
-                        index: *index,
-                        count: 1,
-                        bytes,
-                    },
-                };
+                let op = op_for(edit, &at)?;
                 if self.run_edit(op) {
                     None
                 } else {

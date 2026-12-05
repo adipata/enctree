@@ -1,10 +1,11 @@
 //! ASN.1 BER (and therefore DER) as a generic tag-length-value tree.
 //!
 //! The decoder keeps every offset and the form of every length, and reports
-//! violations of BER well-formedness under the `ber` rule set. DER rules are
-//! a later milestone.
+//! violations of BER well-formedness under the `ber` rule set. DER is a rule
+//! set of its own on top, in [`der`].
 
 mod decode;
+pub mod der;
 pub mod edit;
 mod encode;
 mod value;
@@ -13,11 +14,11 @@ pub use decode::decode;
 pub use encode::{encode, identifier_len, write_header, write_identifier, write_length};
 
 use crate::core::{
-    BerHeader, Confidence, Document, FormatId, Header, LengthForm, NodeId, Severity, TagClass,
-    Value,
+    BerHeader, Confidence, Diagnostic, Document, FormatId, Header, LengthForm, NodeId, Severity,
+    TagClass, Value,
 };
 use crate::format::{
-    ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, Template,
+    ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, RuleSet, Template,
 };
 
 pub const ID: FormatId = FormatId("ber");
@@ -83,10 +84,7 @@ impl Format for Ber {
                 let payload = doc.content(*id).get(node.payload_skip()..).unwrap_or(&[]);
                 carrier && payload.len() >= 2 && payload[0] != 0
             })
-            .map(|(node, _)| EmbedSite {
-                node,
-                wrapper: None,
-            })
+            .map(|(node, _)| EmbedSite::guess(node))
             .collect()
     }
 
@@ -166,6 +164,33 @@ impl Format for Ber {
 
     fn carrier(&self, bytes: &[u8]) -> Option<Vec<u8>> {
         Some(edit::octet_string(bytes))
+    }
+
+    /// A length that became definite has no end-of-contents octets.
+    fn trailer(&self, doc: &Document, id: NodeId) -> Option<Vec<u8>> {
+        let node = doc.node(id);
+        match node.header {
+            Header::Ber(h)
+                if h.length_form != LengthForm::Indefinite && node.span.trailer_len > 0 =>
+            {
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+
+    fn rule_set(&self) -> Option<RuleSet> {
+        Some(der::RULES)
+    }
+
+    fn validate(&self, doc: &Document) -> Vec<Diagnostic> {
+        der::check(doc)
+    }
+
+    fn canonical(&self, doc: &Document, id: NodeId) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        der::canonical(doc, id, &mut out);
+        Some(out)
     }
 }
 

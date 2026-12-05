@@ -17,6 +17,13 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
             (name, std::fs::read(&path).unwrap())
         })
+        // Samples of a format that is not in this build are not read.
+        .filter(|(name, _)| match name.rsplit('.').next() {
+            Some("cose") => cfg!(feature = "cbor"),
+            Some("json") => cfg!(feature = "json"),
+            Some("jws") => cfg!(feature = "jose"),
+            _ => true,
+        })
         .collect();
     files.sort();
     assert!(files.len() >= 10, "corpus is missing files");

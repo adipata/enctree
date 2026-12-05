@@ -2,13 +2,21 @@
 
 #[cfg(feature = "ber")]
 pub mod ber;
+#[cfg(feature = "cbor")]
+pub mod cbor;
+#[cfg(feature = "jose")]
+pub mod jose_compact;
+#[cfg(feature = "json")]
+pub mod json;
 #[cfg(feature = "pem")]
 pub mod pem;
 pub mod raw;
 
 use std::collections::HashMap;
 
-use crate::core::{Confidence, Document, FormatId, Header, NodeId, WrapperId};
+use crate::core::{
+    Confidence, Diagnostic, Document, FormatId, Header, Label, Node, NodeId, Origin, WrapperId,
+};
 
 /// Limits that keep decoding bounded on hostile input.
 #[derive(Debug, Clone)]
@@ -40,6 +48,35 @@ pub struct EmbedSite {
     /// attached. `None`: the content may hold another encoding directly,
     /// and one is attached as a suggestion only if it parses cleanly.
     pub wrapper: Option<WrapperId>,
+    /// The format of the nested document where the host's format knows it
+    /// (the protected header of a COSE message is CBOR). `None`: whatever
+    /// the bytes look most like.
+    pub format: Option<FormatId>,
+    /// On whose word the document is attached. A [`Origin::Suggested`]
+    /// site is a guess and is dropped unless the content parses cleanly.
+    pub origin: Origin,
+}
+
+impl EmbedSite {
+    /// A guess: content that may hold another encoding directly.
+    pub fn guess(node: NodeId) -> Self {
+        EmbedSite {
+            node,
+            wrapper: None,
+            format: None,
+            origin: Origin::Suggested,
+        }
+    }
+}
+
+/// A named set of rules a document can be checked against, on top of
+/// being well-formed: DER for BER, deterministic encoding for CBOR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleSet {
+    /// Prefix of the rule ids, e.g. `der` for `der.length`.
+    pub id: &'static str,
+    /// Shown beside the verdict, e.g. `DER`.
+    pub name: &'static str,
 }
 
 /// New content for host nodes whose nested document was re-encoded.
@@ -65,6 +102,9 @@ pub enum EditorKind {
     Toggle,
     /// The tag or type of the node.
     Tag,
+    /// The node written in the text notation of its format (CBOR
+    /// diagnostic notation, JSON text), encoded again on commit.
+    Notation,
     /// The whole encoding as hex digits, decoded again on commit.
     Raw,
 }
@@ -80,6 +120,7 @@ impl EditorKind {
             EditorKind::Time => "time",
             EditorKind::Toggle => "toggle",
             EditorKind::Tag => "tag",
+            EditorKind::Notation => "notation",
             EditorKind::Raw => "raw encoding",
         }
     }
@@ -91,10 +132,11 @@ impl EditorKind {
             EditorKind::Text => "text",
             EditorKind::Hex => "hex digits; spaces and colons are ignored",
             EditorKind::Bits => "hex digits, then /n for n unused bits",
-            EditorKind::Oid => "dotted form, e.g. 1.2.840.113549.1.1.11",
+            EditorKind::Oid => "dotted form or a name, e.g. 1.2.840.113549.1.1.11; Tab completes",
             EditorKind::Time => "as encoded, or YYYY-MM-DD hh:mm:ss (UTC)",
             EditorKind::Toggle => "",
             EditorKind::Tag => "SEQUENCE, [0], [APPLICATION 1]; then constructed or primitive",
+            EditorKind::Notation => "the node in the text notation of its format",
             EditorKind::Raw => "hex digits of the whole encoding",
         }
     }
@@ -243,6 +285,84 @@ pub trait Format: Sync {
     fn carrier(&self, _bytes: &[u8]) -> Option<Vec<u8>> {
         None
     }
+
+    /// Decodes bytes that are to become children of `parent` (the top of
+    /// the document when `None`). Formats in which the place decides how
+    /// bytes are read (the entries of a CBOR map, the members of a JSON
+    /// object) override this.
+    fn decode_under(
+        &self,
+        _doc: &Document,
+        _parent: Option<NodeId>,
+        bytes: &[u8],
+        opts: &DecodeOpts,
+    ) -> Document {
+        self.decode(bytes, opts)
+    }
+    /// The number of children a node always has: one for a CBOR tag.
+    fn arity(&self, _doc: &Document, _parent: NodeId) -> Option<usize> {
+        None
+    }
+    /// Whether `child`, a node decoded by this format, may be put under
+    /// `parent`. The reason when it may not.
+    fn accepts(
+        &self,
+        _doc: &Document,
+        _parent: Option<NodeId>,
+        _child: &Node,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether the header of a container no longer says what the node
+    /// holds although the length of its content is the same: the count of
+    /// a CBOR array.
+    fn header_stale(&self, _doc: &Document, _id: NodeId) -> bool {
+        false
+    }
+    /// The bytes that close a node, when they are no longer what is in the
+    /// buffer: the end-of-contents octets of a length that became
+    /// definite, the comma after what is now the last element of a JSON
+    /// array. `None` keeps the bytes there are.
+    fn trailer(&self, _doc: &Document, _id: NodeId) -> Option<Vec<u8>> {
+        None
+    }
+    /// The rule set documents of this format are checked against.
+    fn rule_set(&self) -> Option<RuleSet> {
+        None
+    }
+    /// Whether a diagnostic comes from [`validate`](Self::validate): those
+    /// are replaced each time the document is checked again.
+    fn owns_rule(&self, rule_id: &str) -> bool {
+        self.rule_set()
+            .is_some_and(|set| rule_id.split('.').next() == Some(set.id))
+    }
+    /// Checks the document against its rules. Unlike the diagnostics of
+    /// decoding, these can depend on how nodes relate (the order of the
+    /// elements of a SET), so they are worked out again after every edit.
+    fn validate(&self, _doc: &Document) -> Vec<Diagnostic> {
+        Vec::new()
+    }
+    /// Names for nodes that the structure itself gives away: the parts of
+    /// a COSE message. Called after decoding and after every edit, with
+    /// the labels of the previous call removed.
+    fn annotate(&self, _doc: &Document) -> Vec<(NodeId, Label)> {
+        Vec::new()
+    }
+    /// The encoding of a node and everything under it in canonical form
+    /// (DER, deterministic CBOR). `None` when the format has none.
+    fn canonical(&self, _doc: &Document, _id: NodeId) -> Option<Vec<u8>> {
+        None
+    }
+    /// What the tree shows beside the type of a node, where that is not
+    /// the plain value: `1: -7` for an entry of a CBOR map.
+    fn summary(&self, _doc: &Document, _id: NodeId) -> Option<String> {
+        None
+    }
+    /// The name of the text notation nodes can be edited in with
+    /// [`EditorKind::Notation`].
+    fn notation(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// Encoder for formats whose nodes lie side by side in the buffer with
@@ -261,4 +381,68 @@ pub(crate) fn encode_flat(doc: &Document, overrides: &ContentOverrides, out: &mu
         pos = span.content().end;
     }
     out.extend_from_slice(&buffer[pos..]);
+}
+
+/// Encoder for formats whose nodes carry all their bytes in header,
+/// content and trailer, with uninterpreted bytes allowed between them:
+/// everything is copied, except that a node with an override gets that
+/// content and a header written for it.
+#[cfg(any(feature = "cbor", feature = "json"))]
+pub(crate) fn encode_spans(
+    format: &dyn Format,
+    doc: &Document,
+    overrides: &ContentOverrides,
+    out: &mut Vec<u8>,
+) {
+    enum Step {
+        Open(NodeId),
+        Copy(std::ops::Range<usize>),
+    }
+    let buffer = &doc.buffer;
+    let mut stack = Vec::new();
+    let mut pos = 0;
+    for &root in &doc.roots {
+        let span = doc.node(root).span;
+        stack.push(Step::Copy(pos..span.offset.max(pos)));
+        stack.push(Step::Open(root));
+        pos = span.end();
+    }
+    stack.push(Step::Copy(pos..buffer.len().max(pos)));
+    stack.reverse();
+    while let Some(step) = stack.pop() {
+        let id = match step {
+            Step::Copy(range) => {
+                out.extend_from_slice(buffer.get(range).unwrap_or(&[]));
+                continue;
+            }
+            Step::Open(id) => id,
+        };
+        let node = doc.node(id);
+        let span = node.span;
+        if node.children.is_empty() {
+            match overrides.get(&id) {
+                Some(content) => {
+                    format.write_header(doc, id, content.len(), out);
+                    out.extend_from_slice(content);
+                    out.extend_from_slice(&buffer[span.trailer()]);
+                }
+                None => out.extend_from_slice(&buffer[span.range()]),
+            }
+            continue;
+        }
+        // Children lie in the content in order; what is between them is
+        // copied as it is.
+        out.extend_from_slice(&buffer[span.header()]);
+        stack.push(Step::Copy(span.trailer()));
+        let mut end = span.content().end;
+        for &child in node.children.iter().rev() {
+            let c = doc.node(child).span;
+            stack.push(Step::Copy(c.end().min(end)..end));
+            stack.push(Step::Open(child));
+            end = c.offset;
+        }
+        stack.push(Step::Copy(
+            span.content().start..end.max(span.content().start),
+        ));
+    }
 }

@@ -187,7 +187,12 @@ fn draw_tree(frame: &mut Frame, view: &DocView, registry: &Registry, area: Rect,
                 spans.push(Span::raw(format!("{}  ", label.name)));
             }
             spans.push(Span::styled(registry.type_name(layer, id), TYPE_STYLE));
-            if node.value == Value::Container {
+            let special = registry
+                .format(layer.format)
+                .and_then(|f| f.summary(layer, id));
+            if let Some(summary) = special {
+                spans.push(Span::raw(format!("  {summary}")));
+            } else if node.value == Value::Container {
                 spans.push(Span::styled(format!(" ({})", node.children.len()), DIM));
             } else {
                 let summary = layer.value_summary(id);
@@ -266,6 +271,9 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
         TYPE_STYLE.add_modifier(Modifier::BOLD),
     ));
     let mut lines = vec![Line::from(title)];
+    if let Some(description) = node.label.as_ref().and_then(|l| l.description.clone()) {
+        lines.push(field("part", description));
+    }
 
     for (name, value) in layer.value_details(id) {
         lines.push(field(name, value));
@@ -299,17 +307,25 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
         ));
     }
 
-    // Three separate verdicts. Validation rule sets and verification come
-    // in later milestones and show as not checked.
+    // Three separate verdicts. Valid is against the rule set of the
+    // format, where it has one; verification comes in a later milestone
+    // and shows as not checked.
     let decoded = match layer.subtree_severity(id) {
         Some(Severity::Error) => Span::styled("✗", severity_style(Severity::Error)),
         _ => Span::styled("✓", Style::new().fg(Color::Green)),
+    };
+    let valid = match registry.rule_set_name(layer) {
+        None => Span::raw("–"),
+        Some(name) if layer.subtree_invalid(id) => {
+            Span::styled(format!("✗ {name}"), severity_style(Severity::Warning))
+        }
+        Some(name) => Span::styled(format!("✓ {name}"), Style::new().fg(Color::Green)),
     };
     lines.push(Line::from(vec![
         Span::styled("decoded ", KEY_STYLE),
         decoded,
         Span::styled("   valid ", KEY_STYLE),
-        Span::raw("–"),
+        valid,
         Span::styled("   verified ", KEY_STYLE),
         Span::raw("–"),
     ]));
@@ -465,10 +481,13 @@ fn draw_status(
             ));
         }
         _ => {
-            let parts = [
+            let mut parts = vec![
                 describe_doc(registry, doc),
                 plural(doc.buffer.len(), "byte"),
             ];
+            if doc.canonical {
+                parts.push("canonical edits".to_string());
+            }
             spans.push(Span::raw(format!(" {}", parts.join(" · "))));
             for severity in [Severity::Error, Severity::Warning] {
                 let n = doc.count(severity);
@@ -504,7 +523,9 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+S / S", "Save / save as (binary, PEM, Base64, hex)"),
     ("Ctrl+W", "Close file"),
     ("Enter or e / E", "Edit the value / choose an editor"),
-    ("t", "Change the tag or type"),
+    ("t", "Change the tag, key or label"),
+    ("c / C", "Canonicalise the node / canonical form for edits"),
+    ("v", "Validate: list every problem in the file"),
     ("a / i / o", "Add inside / before / after"),
     ("d", "Delete the node"),
     ("Alt+↑ Alt+↓", "Move the node among its siblings"),
@@ -512,7 +533,7 @@ const HELP: &[(&str, &str)] = &[
     ("p / P", "Paste after / inside"),
     ("l / w", "Load from a file / write node to a file"),
     ("u / Ctrl+R", "Undo / redo"),
-    ("/", "Search names, types, values, hex bytes"),
+    ("/", "Search names, types, values, OID names, hex bytes"),
     ("n / N", "Next / previous search hit"),
     ("g", "Go to offset (decimal or 0x hex)"),
     ("x", "Decode content as... (or remove it)"),

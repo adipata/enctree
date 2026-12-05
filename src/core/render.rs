@@ -70,12 +70,17 @@ impl Document {
         match &self.node(id).value {
             Value::Container | Value::Null | Value::Wrapped => String::new(),
             Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
-            Value::Int(n) if n.bits() <= 64 => n.to_string(),
+            Value::Int(n) if n.bits() <= 64 || content.is_empty() => n.to_string(),
             Value::Int(_) => format!("0x{}", hex_preview(content, 12)),
+            Value::Float(s) => s.clone(),
+            Value::Simple(n) => n.to_string(),
             Value::Bytes | Value::Invalid => hex_preview(content, 16),
             Value::BitString { .. } => hex_preview(content.get(1..).unwrap_or(&[]), 16),
             Value::Text(s) => printable(first_line(s, 80)),
-            Value::Oid(s) => s.clone(),
+            Value::Oid(s) => match crate::oid::lookup(s) {
+                Some(entry) => format!("{s}  {}", entry.name),
+                None => s.clone(),
+            },
             Value::Time(s) => pretty_time(s).unwrap_or_else(|| printable(s)),
         }
     }
@@ -117,6 +122,17 @@ impl Document {
                     hex_preview(content, 1)
                 ),
             )],
+            Value::Float(s) => vec![("value", s.clone())],
+            Value::Simple(n) => vec![("value", n.to_string())],
+            // The number is in the header (CBOR) or is written in decimal
+            // (JSON): there are no content octets to show.
+            Value::Int(n) if content.is_empty() || self.format.0 == "json" => {
+                let mut lines = vec![("value", n.to_string())];
+                if n.sign() != Sign::Minus && n.bits() <= 4096 {
+                    lines.push(("hex", format!("0x{n:X}")));
+                }
+                lines
+            }
             Value::Int(n) => {
                 let mut lines = vec![("value", format!("0x{}", hex_preview(content, MAX_BYTES)))];
                 // Decimal of a very large number is slow to produce and
@@ -150,7 +166,16 @@ impl Document {
                 ]
             }
             Value::Text(s) => vec![("value", printable(s))],
-            Value::Oid(s) => vec![("value", s.clone())],
+            Value::Oid(s) => {
+                let mut lines = vec![("value", s.clone())];
+                if let Some(entry) = crate::oid::lookup(s) {
+                    lines.push(("name", entry.name.to_string()));
+                    if !entry.description.is_empty() {
+                        lines.push(("about", entry.description.to_string()));
+                    }
+                }
+                lines
+            }
             Value::Time(s) => {
                 let mut lines = vec![("value", printable(s))];
                 if let Some(pretty) = pretty_time(s) {

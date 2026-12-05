@@ -4,11 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["ber", "pem", "clipboard"]
+default = ["ber", "pem", "cbor", "json", "jose", "clipboard"]
 # Formats compiled into the binary. `raw` and the text wrappers are always
 # present.
 ber = []
 pem = []
+cbor = []
+json = []
+# Compact JWS and JWE: dot-separated base64url segments.
+jose = ["json"]
 # Copy and paste through the system clipboard. Without it, copies stay
 # inside the program.
 clipboard = ["dep:arboard"]

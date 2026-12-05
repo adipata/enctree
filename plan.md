@@ -275,6 +275,7 @@ cursor in the hex pane selects the deepest node covering that byte.
 | `d` | Delete node |
 | `t` | Change tag or type |
 | `c` | Canonicalise subtree (DER / deterministic CBOR) |
+| `C` | Write new and changed nodes in canonical form, or in the style of the file (per document) |
 | `Alt+↑` `Alt+↓` | Move node among its siblings |
 | `y` / `Y` | Copy node / copy as... (hex, Base64, PEM, value text, path) |
 | `p` / `P` | Paste after / paste as child |
@@ -284,7 +285,7 @@ cursor in the hex pane selects the deepest node covering that byte.
 | `f` | Choose format and interpretation for the document |
 | `/` `n` `N` | Search, next, previous |
 | `g` | Go to offset |
-| `v` | Validate; `V` verify signature |
+| `v` | Validate: list the problems and jump to one; `V` verify signature |
 | `u` / `Ctrl+R` | Undo / redo |
 | `:` | Command palette (every action, fuzzy-matched) |
 | `?` | Help |
