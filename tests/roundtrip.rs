@@ -39,15 +39,12 @@ fn corpus_round_trips() {
 
 /// The stronger form: nothing is copied that can be rebuilt. Every BER
 /// header is written from its decoded fields, and every nested document is
-/// re-encoded and wrapped again in the recorded layout. A hex dump with
-/// offset and ASCII columns is the one layout that is not rebuilt.
+/// re-encoded and wrapped again in the recorded layout, hex dumps
+/// included.
 #[test]
 fn corpus_round_trips_when_rebuilt_from_the_tree() {
     let registry = Registry::builtin();
     for (name, bytes) in corpus() {
-        if name == "leaf.hexdump" {
-            continue;
-        }
         let doc = open(&registry, &bytes);
         assert!(registry.encode_with(&doc, true) == bytes, "{name}");
     }

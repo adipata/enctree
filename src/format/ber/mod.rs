@@ -5,17 +5,20 @@
 //! a later milestone.
 
 mod decode;
+pub mod edit;
 mod encode;
 mod value;
 
 pub use decode::decode;
-pub use encode::{encode, write_header};
+pub use encode::{encode, identifier_len, write_header, write_identifier, write_length};
 
 use crate::core::{
     BerHeader, Confidence, Document, FormatId, Header, LengthForm, NodeId, Severity, TagClass,
     Value,
 };
-use crate::format::{ContentOverrides, DecodeOpts, EmbedSite, Format};
+use crate::format::{
+    ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, Template,
+};
 
 pub const ID: FormatId = FormatId("ber");
 
@@ -66,8 +69,7 @@ impl Format for Ber {
     /// A BIT STRING qualifies only with no unused bits, and content that
     /// starts with a zero octet is never a nested encoding.
     fn embed_sites(&self, doc: &Document) -> Vec<EmbedSite> {
-        doc.nodes
-            .iter()
+        doc.live()
             .filter(|(id, node)| {
                 let Header::Ber(h) = node.header else {
                     return false;
@@ -120,6 +122,50 @@ impl Format for Ber {
             ("tag", format!("{class} {}, {form}", h.number)),
             ("length", length),
         ]
+    }
+
+    fn write_header(
+        &self,
+        doc: &Document,
+        id: NodeId,
+        content_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Header {
+        edit::rewrite_header(doc, id, content_len, out)
+    }
+
+    fn retag(&self, doc: &Document, id: NodeId, header: &Header) -> Option<Vec<u8>> {
+        edit::retag(doc, id, header)
+    }
+
+    fn templates(&self, _doc: &Document, _parent: Option<NodeId>) -> Vec<Template> {
+        edit::templates()
+    }
+
+    fn editors(&self, doc: &Document, id: NodeId) -> Vec<EditorKind> {
+        edit::editors(doc, id)
+    }
+
+    fn has_tag_editor(&self, doc: &Document, id: NodeId) -> bool {
+        edit::has_tag_editor(doc, id)
+    }
+
+    fn edit_text(&self, doc: &Document, id: NodeId, kind: EditorKind) -> String {
+        edit::edit_text(doc, id, kind)
+    }
+
+    fn parse_edit(
+        &self,
+        doc: &Document,
+        id: NodeId,
+        kind: EditorKind,
+        text: &str,
+    ) -> Result<Edit, EditError> {
+        edit::parse_edit(doc, id, kind, text)
+    }
+
+    fn carrier(&self, bytes: &[u8]) -> Option<Vec<u8>> {
+        Some(edit::octet_string(bytes))
     }
 }
 

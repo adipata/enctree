@@ -1,10 +1,12 @@
-//! enctree: a TUI inspector for encoded cryptographic structures.
+//! enctree: a TUI inspector and editor for encoded cryptographic structures.
 //!
 //! The library is split into strict layers (see `plan.md`):
 //! `core` (document model), `wrap` (input wrappers), `format` (generic
-//! decoders), `registry` (what is available, detection and nesting), `search` and `tui`.
+//! decoders), `registry` (what is available, detection and nesting), `edit` (edit
+//! operations and undo), `search` and `tui`.
 
 pub mod core;
+pub mod edit;
 pub mod format;
 pub mod registry;
 pub mod search;

@@ -36,6 +36,11 @@ impl<T> Arena<T> {
         id
     }
 
+    /// The items in allocation order.
+    pub fn into_items(self) -> Vec<T> {
+        self.items
+    }
+
     pub fn get(&self, id: NodeId) -> Option<&T> {
         self.items.get(id.index())
     }

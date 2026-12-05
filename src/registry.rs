@@ -175,6 +175,33 @@ impl Registry {
         doc
     }
 
+    /// An empty, untitled document in the given format.
+    pub fn new_document(&self, format: FormatId) -> Document {
+        let mut doc = Document::new(format, Vec::new());
+        doc.finish();
+        doc
+    }
+
+    /// Formats a new file can be started in: those that have something to
+    /// create at the top of a document.
+    pub fn creatable(&self) -> Vec<&dyn Format> {
+        self.formats()
+            .filter(|f| !f.templates(&self.new_document(f.id()), None).is_empty())
+            .collect()
+    }
+
+    /// Decodes bytes that are about to become part of a layer `depth`
+    /// documents down, with the documents nested in them.
+    pub fn decode_fragment(
+        &self,
+        format: FormatId,
+        bytes: &[u8],
+        opts: &DecodeOpts,
+        depth: usize,
+    ) -> Option<Document> {
+        Some(self.decode_layer(self.format(format)?, bytes, opts, depth))
+    }
+
     /// Decodes one layer and the documents nested in it.
     fn decode_layer(
         &self,
@@ -391,7 +418,7 @@ impl Registry {
     /// in the recorded text layout. This is the path edits take.
     pub fn encode_with(&self, doc: &Document, fresh: bool) -> Vec<u8> {
         let mut overrides = ContentOverrides::new();
-        for (id, node) in doc.nodes.iter() {
+        for (id, node) in doc.live() {
             let Some(embedded) = &node.embedded else {
                 continue;
             };

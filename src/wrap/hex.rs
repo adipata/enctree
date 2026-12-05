@@ -2,7 +2,7 @@
 //! offset and ASCII columns of `xxd` and `hexdump -C` style dumps.
 
 use super::{Transform, TransformError, join_lines, line_style};
-use crate::core::{Confidence, TextStyle, WrapperId};
+use crate::core::{Confidence, HexLayout, TextStyle, WrapperId};
 
 pub const ID: WrapperId = WrapperId("hex");
 
@@ -45,13 +45,27 @@ pub const DEFAULT_STYLE: TextStyle = TextStyle {
     padding: false,
     uppercase: false,
     separator: None,
+    layout: HexLayout::Plain,
 };
 
-/// Layout of plain hex text: case, the separator between bytes and the
-/// number of bytes per line. Dumps with offset columns and `0x` lists are
-/// described by the nearest plain layout.
+/// Layout of hex text: case, the separator between bytes and the number of
+/// bytes per line. A dump exactly as `xxd` or `hexdump -C` writes it is
+/// recognised as such and written back the same way; other dumps with
+/// offset columns and `0x` lists are described by the nearest plain layout.
 pub fn style(text: &[u8]) -> TextStyle {
     let lines = line_style(text);
+    if let Ok(bytes) = decode(text) {
+        for layout in [HexLayout::Xxd, HexLayout::HexdumpC] {
+            let dump = TextStyle {
+                layout,
+                line_width: 16,
+                ..lines
+            };
+            if encode(&bytes, &dump) == text {
+                return dump;
+            }
+        }
+    }
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
     let separator = match text {
         [a, b, sep @ (b' ' | b':' | b'-'), ..]
@@ -72,7 +86,55 @@ pub fn style(text: &[u8]) -> TextStyle {
     }
 }
 
+/// The ASCII column of a dump line.
+fn ascii_column(chunk: &[u8]) -> impl Iterator<Item = u8> + '_ {
+    chunk
+        .iter()
+        .map(|&b| if (0x20..0x7f).contains(&b) { b } else { b'.' })
+}
+
+/// A dump with offset and ASCII columns, sixteen bytes per line.
+fn encode_dump(bytes: &[u8], style: &TextStyle) -> Vec<u8> {
+    let mut lines: Vec<Vec<u8>> = Vec::new();
+    for (i, chunk) in bytes.chunks(16).enumerate() {
+        let mut line = format!("{:08x}", i * 16).into_bytes();
+        let mut hex = String::new();
+        if style.layout == HexLayout::Xxd {
+            line.extend_from_slice(b": ");
+            for (j, b) in chunk.iter().enumerate() {
+                if j > 0 && j % 2 == 0 {
+                    hex.push(' ');
+                }
+                hex.push_str(&format!("{b:02x}"));
+            }
+            line.extend(format!("{hex:<39}  ").into_bytes());
+            line.extend(ascii_column(chunk));
+        } else {
+            line.extend_from_slice(b"  ");
+            for (j, b) in chunk.iter().enumerate() {
+                if j == 8 {
+                    hex.push(' ');
+                }
+                hex.push_str(&format!("{b:02x} "));
+            }
+            line.extend(format!("{hex:<50}|").into_bytes());
+            line.extend(ascii_column(chunk));
+            line.push(b'|');
+        }
+        lines.push(line);
+    }
+    if style.layout == HexLayout::HexdumpC {
+        lines.push(format!("{:08x}", bytes.len()).into_bytes());
+    }
+    let mut out = Vec::new();
+    join_lines(lines.iter().map(|l| l.as_slice()), style, &mut out);
+    out
+}
+
 pub fn encode(bytes: &[u8], style: &TextStyle) -> Vec<u8> {
+    if style.layout != HexLayout::Plain {
+        return encode_dump(bytes, style);
+    }
     let digits: &[u8; 16] = if style.uppercase {
         b"0123456789ABCDEF"
     } else {
@@ -303,6 +365,29 @@ mod tests {
         let bytes = decode(text.as_bytes()).unwrap();
         assert_eq!(bytes.len(), 19);
         assert_eq!(&bytes[..8], BYTES);
+    }
+
+    #[test]
+    fn dumps_are_reproduced() {
+        let bytes: Vec<u8> = (0u8..=255).chain(0..19).collect();
+        let xxd = "00000000: 3082 034a 300d 0609 2a86 4886 f70d 0101  0..J0...*.H.....\n\
+                   00000010: 0b05 00                                  ...\n";
+        let hexdump = "00000000  30 82 03 4a 30 0d 06 09  2a 86 48 86 f7 0d 01 01  |0..J0...*.H.....|\n\
+                       00000010  0b 05 00                                          |...|\n\
+                       00000013\n";
+        for (text, layout) in [(xxd, HexLayout::Xxd), (hexdump, HexLayout::HexdumpC)] {
+            let found = style(text.as_bytes());
+            assert_eq!(found.layout, layout);
+            let again = encode(&decode(text.as_bytes()).unwrap(), &found);
+            assert_eq!(String::from_utf8(again).unwrap(), text);
+            // Other content in the same layout reads back as the same bytes.
+            let other = encode(&bytes, &found);
+            assert_eq!(decode(&other).unwrap(), bytes);
+            assert_eq!(style(&other), found);
+        }
+        // Another dump layout is not claimed.
+        let plain = style(b"00000000 30 82 03 4A 30 0D 06 09\n00000008 2A 86\n");
+        assert_eq!(plain.layout, HexLayout::Plain);
     }
 
     #[test]

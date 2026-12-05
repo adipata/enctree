@@ -19,6 +19,7 @@ pub const PEM_STYLE: TextStyle = TextStyle {
     padding: true,
     uppercase: false,
     separator: None,
+    layout: crate::core::HexLayout::Plain,
 };
 
 pub struct Base64;

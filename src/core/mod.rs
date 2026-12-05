@@ -9,6 +9,6 @@ pub mod render;
 pub use arena::{Arena, NodeId};
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::{
-    BerHeader, Confidence, Document, Embedded, FormatId, Header, Label, LengthForm, Newline, Node,
+    BerHeader, Confidence, Document, Embedded, FormatId, Header, HexLayout, Label, LengthForm, Newline, Node,
     NodePath, Origin, Source, Span, Step, TagClass, TextStyle, Value, WrapperId,
 };
