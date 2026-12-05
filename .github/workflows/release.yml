@@ -1,0 +1,175 @@
+# enctree release: tag push, manual dispatch or a pull request that touches the build →
+# per-target matrix (Linux, macOS, Windows) → release build → smoke test on every OS →
+# archives + SHA256SUMS. Only a pushed `v<version>` tag (matching the `[package] version`
+# of Cargo.toml) publishes a GitHub release; a manual dispatch or a pull request is a dry
+# run that builds, checks and uploads workflow artifacts. Code signing and notarization
+# are out of scope.
+#
+# Every step's logic lives in scripts/release/*.sh, so it runs the same way locally:
+#   bin="$(scripts/release/build.sh x86_64-unknown-linux-musl | tail -n 1)"
+#   scripts/release/smoke.sh "$bin"
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/release/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release version (a tag must be v<package version>)
+        id: version
+        env:
+          TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+        run: scripts/release/version.sh --github-output "$TAG"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # musl, fully static: enctree has no C dependencies, so one binary runs on any
+          # distribution.
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          # both macOS architectures; the universal binary is the job below.
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup target add "$TARGET"
+          cargo --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build (release profile)
+        run: |
+          bin="$(scripts/release/build.sh "$TARGET" | tail -n 1)"
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+      - name: Smoke test (--version, --help)
+        run: scripts/release/smoke.sh "$BIN" "$VERSION"
+      - name: Package
+        run: scripts/release/package.sh "$BIN" "$TARGET" "$VERSION" dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enctree-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # Optional universal macOS binary: lipo of the two smoke-tested builds.
+  universal-macos:
+    needs: [prepare, build]
+    runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: enctree-*-apple-darwin
+          path: dist
+          merge-multiple: true
+      - name: lipo
+        run: |
+          for arch in x86_64 aarch64; do
+            tar -xzf "dist/enctree-$VERSION-$arch-apple-darwin.tar.gz" -C dist
+          done
+          mkdir -p universal
+          lipo -create -output universal/enctree \
+            "dist/enctree-$VERSION-x86_64-apple-darwin/enctree" \
+            "dist/enctree-$VERSION-aarch64-apple-darwin/enctree"
+          lipo -info universal/enctree
+      - name: Smoke test
+        run: scripts/release/smoke.sh universal/enctree "$VERSION"
+      - name: Package
+        run: scripts/release/package.sh universal/enctree universal-apple-darwin "$VERSION" out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enctree-universal-apple-darwin
+          path: out/*
+          if-no-files-found: error
+
+  # The universal binary is optional: its failure drops only that asset, so publish runs
+  # whenever the required per-target builds succeeded.
+  publish:
+    needs: [prepare, build, universal-macos]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: enctree-*
+          path: dist
+          merge-multiple: true
+      - name: Required per-target archives are present
+        run: |
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+            x86_64-apple-darwin aarch64-apple-darwin; do
+            test -f "dist/enctree-$VERSION-$target.tar.gz" || { echo "missing enctree-$VERSION-$target.tar.gz" >&2; exit 1; }
+          done
+          test -f "dist/enctree-$VERSION-x86_64-pc-windows-msvc.zip" || { echo "missing the Windows archive" >&2; exit 1; }
+          ls -l dist
+      - name: SHA256SUMS
+        run: scripts/release/sha256sums.sh dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enctree-${{ needs.prepare.outputs.version }}-release
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish the GitHub release (tag pushes only; anything else is a dry run)
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "enctree $VERSION" --generate-notes
