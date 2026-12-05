@@ -5,8 +5,10 @@ use std::collections::HashSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::core::{Document, NodeId};
-use crate::registry::Registry;
+use crate::core::{Confidence, Document, Node, NodePath, Origin, Severity};
+use crate::format::DecodeOpts;
+use crate::registry::{Candidate, Registry};
+use crate::search;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
@@ -16,21 +18,21 @@ pub enum Focus {
 }
 
 /// A visible line of the tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    pub id: NodeId,
+    pub path: NodePath,
     pub depth: usize,
 }
 
 /// One open document and its view state.
 pub struct DocView {
     pub doc: Document,
-    pub selected: Option<NodeId>,
-    expanded: HashSet<NodeId>,
+    pub selected: Option<NodePath>,
+    expanded: HashSet<NodePath>,
     rows: Vec<Row>,
     /// Index of the first visible tree row.
     pub tree_scroll: usize,
-    /// Byte under the hex cursor.
+    /// Byte under the hex cursor, in the layer of the selected node.
     pub hex_cursor: usize,
     /// Index of the first visible hex row.
     pub hex_scroll: usize,
@@ -42,12 +44,17 @@ pub struct DocView {
     pub tree_height: usize,
     pub hex_height: usize,
     pub bytes_per_row: usize,
+    /// The search the hits belong to.
+    pub query: String,
+    /// Search hits in tree order.
+    hits: Vec<NodePath>,
+    hit_set: HashSet<NodePath>,
 }
 
 impl DocView {
     pub fn new(doc: Document) -> Self {
         let mut view = DocView {
-            selected: doc.roots.first().copied(),
+            selected: doc.root_paths().into_iter().next(),
             doc,
             expanded: HashSet::new(),
             rows: Vec::new(),
@@ -59,61 +66,122 @@ impl DocView {
             tree_height: 10,
             hex_height: 10,
             bytes_per_row: 16,
+            query: String::new(),
+            hits: Vec::new(),
+            hit_set: HashSet::new(),
         };
         // Start with two levels open: enough to see the shape of a file.
-        for &root in &view.doc.roots {
-            view.expanded.insert(root);
-            view.expanded.extend(&view.doc.node(root).children);
+        // Wrappers (a PEM block, hex text) do not count as levels.
+        for root in view.doc.root_paths() {
+            view.open_levels(root, 2);
         }
         view.rebuild_rows();
         view
+    }
+
+    fn open_levels(&mut self, path: NodePath, levels: usize) {
+        let Some((_, node)) = self.doc.resolve(&path) else {
+            return;
+        };
+        let origin = node.embedded.as_ref().map(|e| e.origin);
+        let levels = match origin {
+            // A guess stays closed until the user opens it.
+            Some(Origin::Suggested) => return,
+            Some(Origin::Wrapper) => levels,
+            _ if levels == 0 => return,
+            _ => levels - 1,
+        };
+        let children = self.doc.children_of(&path);
+        if children.is_empty() {
+            return;
+        }
+        self.expanded.insert(path);
+        for child in children {
+            self.open_levels(child, levels);
+        }
     }
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 
-    pub fn is_expanded(&self, id: NodeId) -> bool {
-        self.expanded.contains(&id)
+    pub fn is_expanded(&self, path: &NodePath) -> bool {
+        self.expanded.contains(path)
+    }
+
+    pub fn hits(&self) -> &[NodePath] {
+        &self.hits
+    }
+
+    pub fn is_hit(&self, path: &NodePath) -> bool {
+        self.hit_set.contains(path)
+    }
+
+    /// The layer the selected node is in; the hex pane shows its buffer.
+    pub fn layer(&self) -> &Document {
+        self.selected
+            .as_ref()
+            .and_then(|p| self.doc.layer(&p.hosts))
+            .unwrap_or(&self.doc)
+    }
+
+    pub fn selected_node(&self) -> Option<(&Document, &Node)> {
+        self.doc.resolve(self.selected.as_ref()?)
     }
 
     fn rebuild_rows(&mut self) {
         self.rows.clear();
         let mut stack: Vec<Row> = self
             .doc
-            .roots
-            .iter()
+            .root_paths()
+            .into_iter()
             .rev()
-            .map(|&id| Row { id, depth: 0 })
+            .map(|path| Row { path, depth: 0 })
             .collect();
         while let Some(row) = stack.pop() {
-            self.rows.push(row);
-            if self.expanded.contains(&row.id) {
-                let children = &self.doc.node(row.id).children;
-                stack.extend(children.iter().rev().map(|&id| Row {
-                    id,
+            if self.expanded.contains(&row.path) {
+                let children = self.doc.children_of(&row.path);
+                stack.extend(children.into_iter().rev().map(|path| Row {
+                    path,
                     depth: row.depth + 1,
                 }));
             }
+            self.rows.push(row);
         }
     }
 
     fn selected_row(&self) -> Option<usize> {
-        let selected = self.selected?;
-        self.rows.iter().position(|r| r.id == selected)
+        let selected = self.selected.as_ref()?;
+        self.rows.iter().position(|r| &r.path == selected)
     }
 
     /// Selects a node from the tree and moves the hex cursor to its start.
-    fn select(&mut self, id: NodeId) {
-        self.selected = Some(id);
-        self.hex_cursor = self.doc.node(id).span.offset;
-        self.detail_scroll = 0;
-        self.reveal_in_hex = true;
+    fn select(&mut self, path: NodePath) {
+        if let Some((_, node)) = self.doc.resolve(&path) {
+            self.hex_cursor = node.span.offset;
+            self.selected = Some(path);
+            self.detail_scroll = 0;
+            self.reveal_in_hex = true;
+        }
+    }
+
+    /// Selects a node wherever it is, opening the tree down to it.
+    fn reveal(&mut self, path: NodePath) {
+        let mut changed = false;
+        let mut above = self.doc.parent_of(&path);
+        while let Some(p) = above {
+            above = self.doc.parent_of(&p);
+            changed |= self.expanded.insert(p);
+        }
+        if changed {
+            self.rebuild_rows();
+        }
+        self.select(path);
     }
 
     fn select_row(&mut self, index: usize) {
         if let Some(row) = self.rows.get(index) {
-            self.select(row.id);
+            self.select(row.path.clone());
         }
     }
 
@@ -128,26 +196,26 @@ impl DocView {
         self.select_row(target);
     }
 
-    fn expand(&mut self, id: NodeId) {
-        if !self.doc.node(id).children.is_empty() && self.expanded.insert(id) {
+    fn expand(&mut self, path: &NodePath) {
+        if self.doc.has_children(path) && self.expanded.insert(path.clone()) {
             self.rebuild_rows();
         }
     }
 
-    fn collapse(&mut self, id: NodeId) {
-        if self.expanded.remove(&id) {
+    fn collapse(&mut self, path: &NodePath) {
+        if self.expanded.remove(path) {
             self.rebuild_rows();
         }
     }
 
-    fn set_subtree_expanded(&mut self, id: NodeId, expanded: bool) {
-        let mut stack = vec![id];
-        while let Some(n) = stack.pop() {
-            let children = &self.doc.node(n).children;
+    fn set_subtree_expanded(&mut self, path: &NodePath, expanded: bool) {
+        let mut stack = vec![path.clone()];
+        while let Some(p) = stack.pop() {
+            let children = self.doc.children_of(&p);
             if expanded && !children.is_empty() {
-                self.expanded.insert(n);
+                self.expanded.insert(p);
             } else {
-                self.expanded.remove(&n);
+                self.expanded.remove(&p);
             }
             stack.extend(children);
         }
@@ -156,48 +224,150 @@ impl DocView {
 
     /// `→`: expand, or go to the first child.
     fn right(&mut self) {
-        let Some(id) = self.selected else { return };
-        let first_child = self.doc.node(id).children.first().copied();
-        match first_child {
-            Some(child) if self.is_expanded(id) => self.select(child),
-            Some(_) => self.expand(id),
-            None => {}
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        if self.is_expanded(&path) {
+            if let Some(child) = self.doc.children_of(&path).into_iter().next() {
+                self.select(child);
+            }
+        } else {
+            self.expand(&path);
         }
     }
 
     /// `←`: collapse, or go to the parent.
     fn left(&mut self) {
-        let Some(id) = self.selected else { return };
-        if self.is_expanded(id) {
-            self.collapse(id);
-        } else if let Some(parent) = self.doc.node(id).parent {
+        let Some(path) = self.selected.clone() else {
+            return;
+        };
+        if self.is_expanded(&path) {
+            self.collapse(&path);
+        } else if let Some(parent) = self.doc.parent_of(&path) {
             self.select(parent);
         }
     }
 
-    /// Moves the hex cursor and selects the deepest node covering it,
-    /// opening the tree down to that node.
+    /// Moves the hex cursor within the current layer and selects the
+    /// deepest node covering it, opening the tree down to that node.
     fn set_hex_cursor(&mut self, offset: usize) {
-        let Some(last) = self.doc.buffer.len().checked_sub(1) else {
+        let hosts = match &self.selected {
+            Some(path) => path.hosts.clone(),
+            None => [].into(),
+        };
+        let Some(layer) = self.doc.layer(&hosts) else {
             return;
         };
-        self.hex_cursor = offset.min(last);
-        if let Some(id) = self.doc.deepest_node_at(self.hex_cursor) {
-            if self.selected != Some(id) {
-                self.selected = Some(id);
-                self.detail_scroll = 0;
-            }
-            let ancestors: Vec<NodeId> = self.doc.ancestors(id).collect();
-            let before = self.expanded.len();
-            self.expanded.extend(ancestors);
-            if self.expanded.len() != before {
-                self.rebuild_rows();
+        let Some(last) = layer.buffer.len().checked_sub(1) else {
+            return;
+        };
+        let offset = offset.min(last);
+        let found = layer.deepest_node_at(offset);
+        self.hex_cursor = offset;
+        if let Some(id) = found {
+            let path = NodePath { hosts, id };
+            if self.selected.as_ref() != Some(&path) {
+                self.reveal(path);
+                // `reveal` put the cursor on the node's first byte.
+                self.hex_cursor = offset;
+                self.reveal_in_hex = false;
             }
         }
     }
 
     fn move_hex_cursor(&mut self, delta: isize) {
         self.set_hex_cursor(self.hex_cursor.saturating_add_signed(delta));
+    }
+
+    fn set_hits(&mut self, query: &str, hits: Vec<NodePath>) {
+        self.query = query.to_string();
+        self.hit_set = hits.iter().cloned().collect();
+        self.hits = hits;
+    }
+
+    fn clear_hits(&mut self) {
+        self.set_hits("", Vec::new());
+    }
+
+    /// Position of the selected node among the hits, if it is one.
+    pub fn current_hit(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        if !self.hit_set.contains(selected) {
+            return None;
+        }
+        self.hits.iter().position(|h| h == selected)
+    }
+
+    /// The first hit at or after `from` in tree order (after it with
+    /// `skip_from`), wrapping to the first hit.
+    fn hit_from(&self, from: Option<&NodePath>, skip_from: bool) -> Option<NodePath> {
+        let first = self.hits.first()?;
+        let Some(from) = from else {
+            return Some(first.clone());
+        };
+        let mut passed = false;
+        let mut found = None;
+        self.doc.walk(|path, _, _| {
+            if found.is_some() {
+                return;
+            }
+            if path == from {
+                passed = true;
+                if skip_from {
+                    return;
+                }
+            }
+            if passed && self.hit_set.contains(path) {
+                found = Some(path.clone());
+            }
+        });
+        found.or_else(|| Some(first.clone()))
+    }
+
+    /// The last hit before `from` in tree order, wrapping to the last hit.
+    fn hit_before(&self, from: Option<&NodePath>) -> Option<NodePath> {
+        let last = self.hits.last()?;
+        let Some(from) = from else {
+            return Some(last.clone());
+        };
+        let mut passed = false;
+        let mut found = None;
+        self.doc.walk(|path, _, _| {
+            passed |= path == from;
+            if !passed && self.hit_set.contains(path) {
+                found = Some(path.clone());
+            }
+        });
+        found.or_else(|| Some(last.clone()))
+    }
+
+    fn step_hit(&mut self, forward: bool) -> bool {
+        let selected = self.selected.clone();
+        let target = match (self.current_hit(), forward) {
+            // On a hit, the neighbours are known without walking the tree.
+            (Some(i), true) => Some(self.hits[(i + 1) % self.hits.len()].clone()),
+            (Some(i), false) => {
+                Some(self.hits[(i + self.hits.len() - 1) % self.hits.len()].clone())
+            }
+            (None, true) => self.hit_from(selected.as_ref(), true),
+            (None, false) => self.hit_before(selected.as_ref()),
+        };
+        match target {
+            Some(path) => {
+                self.reveal(path);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Forgets view state that refers into the document nested in `host`,
+    /// after that document was replaced or removed.
+    fn forget_below(&mut self, host: &NodePath) {
+        let prefix: Vec<_> = host.hosts.iter().copied().chain([host.id]).collect();
+        self.expanded.retain(|p| !p.hosts.starts_with(&prefix));
+        self.clear_hits();
+        self.rebuild_rows();
     }
 
     /// Adjusts both scroll positions so that the selection and the hex
@@ -212,7 +382,7 @@ impl DocView {
         let cursor_row = self.hex_cursor / self.bytes_per_row;
         let visible = self.hex_scroll..self.hex_scroll + self.hex_height;
         if std::mem::take(&mut self.reveal_in_hex) && !visible.contains(&cursor_row) {
-            let rows = self.doc.buffer.len().div_ceil(self.bytes_per_row);
+            let rows = self.layer().buffer.len().div_ceil(self.bytes_per_row);
             let last_page = rows.saturating_sub(self.hex_height);
             self.hex_scroll = cursor_row.saturating_sub(1).min(last_page);
         }
@@ -230,23 +400,94 @@ fn keep_visible(scroll: usize, target: usize, height: usize) -> usize {
     }
 }
 
+/// What a choice in a dialog does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PickAction {
+    /// Read the whole file again in this way.
+    Reopen(Candidate),
+    /// Decode the content of a node in this way.
+    Embed(NodePath, Candidate),
+    /// Remove the nested document of a node.
+    Unembed(NodePath),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    pub label: String,
+    /// Shown dimmed beside the label: how sure detection is.
+    pub note: &'static str,
+    action: PickAction,
+}
+
+/// A list dialog: "decode as" for a node or for the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picker {
+    pub title: String,
+    pub items: Vec<PickItem>,
+    pub selected: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Help,
+    /// Typing a search; the selection before it started is restored on
+    /// `Esc`.
+    Search {
+        input: String,
+        origin: Option<NodePath>,
+    },
+    /// Typing an offset to go to.
+    Goto {
+        input: String,
+    },
+    Picker(Picker),
+}
+
 pub struct App {
     pub registry: Registry,
+    pub opts: DecodeOpts,
     pub views: Vec<DocView>,
     pub active: usize,
     pub focus: Focus,
-    pub show_help: bool,
+    pub mode: Mode,
+    /// Result of the last action, shown in the status line until the next
+    /// key.
+    pub message: Option<String>,
     pub quit: bool,
+}
+
+fn confidence_note(confidence: Confidence) -> &'static str {
+    match confidence {
+        Confidence::High => "parses cleanly",
+        Confidence::Medium => "parses with errors",
+        Confidence::Low => "mostly errors",
+        Confidence::None => "not detected",
+    }
+}
+
+/// `12`, `0x1F` or `1Fh`.
+fn parse_offset(text: &str) -> Option<usize> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        usize::from_str_radix(hex, 16).ok()
+    } else if let Some(hex) = text.strip_suffix(['h', 'H']) {
+        usize::from_str_radix(hex, 16).ok()
+    } else {
+        text.parse().ok()
+    }
 }
 
 impl App {
     pub fn new(registry: Registry, docs: Vec<Document>) -> Self {
         App {
             registry,
+            opts: DecodeOpts::default(),
             views: docs.into_iter().map(DocView::new).collect(),
             active: 0,
             focus: Focus::Tree,
-            show_help: false,
+            mode: Mode::Normal,
+            message: None,
             quit: false,
         }
     }
@@ -278,29 +519,43 @@ impl App {
 
     pub fn handle_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            self.quit = true;
+            return;
+        }
+        self.message = None;
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Normal => self.normal_key(key),
+            // Any key closes help; quitting still works from there.
+            Mode::Help => {
+                if key.code == KeyCode::Char('q') {
+                    self.quit = true;
+                }
+            }
+            Mode::Search { input, origin } => self.search_key(key, input, origin),
+            Mode::Goto { input } => self.goto_key(key, input),
+            Mode::Picker(picker) => self.picker_key(key, picker),
+        }
+    }
+
+    fn normal_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-
-        if self.show_help {
-            // Any key closes help; quitting still works from there.
-            self.show_help = false;
-            if !(key.code == KeyCode::Char('q') || (ctrl && key.code == KeyCode::Char('c'))) {
-                return;
-            }
-        }
 
         // Keys that do not depend on the focused pane.
         let count = self.views.len();
         match key.code {
-            KeyCode::Char('c') if ctrl => self.quit = true,
             KeyCode::Char('w') if ctrl => self.close_active(),
-            KeyCode::Char('q') if !ctrl && !alt => self.quit = true,
-            KeyCode::Char('?') => self.show_help = true,
+            KeyCode::Char(_) if ctrl => {}
+            KeyCode::Char('q') if !alt => self.quit = true,
+            KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Left if alt && count > 0 => {
                 self.switch_file((self.active + count - 1) % count)
             }
             KeyCode::Right if alt && count > 0 => self.switch_file((self.active + 1) % count),
             KeyCode::Char(c @ '1'..='9') if alt => self.switch_file(c as usize - '1' as usize),
+            KeyCode::Char(_) if alt => {}
             KeyCode::Tab => {
                 self.focus = match self.focus {
                     Focus::Tree => Focus::Detail,
@@ -315,6 +570,30 @@ impl App {
                     Focus::Hex => Focus::Detail,
                 }
             }
+            KeyCode::Char('/') => {
+                if let Some(view) = self.view() {
+                    self.mode = Mode::Search {
+                        input: String::new(),
+                        origin: view.selected.clone(),
+                    };
+                }
+            }
+            KeyCode::Char('n') => self.step_hit(true),
+            KeyCode::Char('N') => self.step_hit(false),
+            KeyCode::Char('g') => {
+                if self.view().is_some() {
+                    self.mode = Mode::Goto {
+                        input: String::new(),
+                    };
+                }
+            }
+            KeyCode::Char('x') => self.open_node_picker(),
+            KeyCode::Char('f') => self.open_file_picker(),
+            KeyCode::Esc => {
+                if let Some(view) = self.view_mut() {
+                    view.clear_hits();
+                }
+            }
             _ => {
                 let focus = self.focus;
                 if let Some(view) = self.view_mut() {
@@ -326,6 +605,264 @@ impl App {
                 }
             }
         }
+    }
+
+    fn step_hit(&mut self, forward: bool) {
+        let Some(view) = self.view_mut() else { return };
+        if !view.step_hit(forward) {
+            self.message = Some("no search hits; press / to search".to_string());
+        }
+    }
+
+    /// Runs the search for what has been typed and moves to the first hit
+    /// at or after the node the search started from.
+    fn search(&mut self, input: &str, origin: Option<&NodePath>) {
+        let App {
+            registry,
+            views,
+            active,
+            ..
+        } = self;
+        let Some(view) = views.get_mut(*active) else {
+            return;
+        };
+        let hits = search::find(registry, &view.doc, input);
+        view.set_hits(input, hits);
+        match view.hit_from(origin, false) {
+            Some(path) => view.reveal(path),
+            None => {
+                if let Some(origin) = origin {
+                    view.reveal(origin.clone());
+                }
+            }
+        }
+    }
+
+    fn search_key(&mut self, key: KeyEvent, mut input: String, origin: Option<NodePath>) {
+        match key.code {
+            KeyCode::Esc => {
+                if let Some(view) = self.view_mut() {
+                    view.clear_hits();
+                    if let Some(origin) = origin {
+                        view.reveal(origin);
+                    }
+                }
+                return;
+            }
+            KeyCode::Enter => {
+                let none = self.view().is_some_and(|v| v.hits().is_empty());
+                if none && !input.trim().is_empty() {
+                    self.message = Some(format!("nothing matches \"{input}\""));
+                }
+                return;
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c)
+                if !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                input.push(c);
+            }
+            _ => {
+                self.mode = Mode::Search { input, origin };
+                return;
+            }
+        }
+        self.search(&input, origin.as_ref());
+        self.mode = Mode::Search { input, origin };
+    }
+
+    fn goto_key(&mut self, key: KeyEvent, mut input: String) {
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                let Some(view) = self.view_mut() else { return };
+                let len = view.layer().buffer.len();
+                match parse_offset(&input) {
+                    Some(offset) if offset < len => {
+                        view.set_hex_cursor(offset);
+                        view.reveal_in_hex = true;
+                    }
+                    Some(offset) => {
+                        self.message =
+                            Some(format!("offset {offset} is beyond the {len} bytes shown"));
+                    }
+                    None if input.trim().is_empty() => {}
+                    None => {
+                        self.message = Some(format!(
+                            "\"{input}\" is not an offset; use decimal or 0x hex"
+                        ));
+                    }
+                }
+                return;
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if c.is_ascii_alphanumeric() => input.push(c),
+            _ => {}
+        }
+        self.mode = Mode::Goto { input };
+    }
+
+    /// `f`: the readings of the whole file.
+    fn open_file_picker(&mut self) {
+        let Some(view) = self.view() else { return };
+        let items = self
+            .registry
+            .readings(&view.doc.source.bytes)
+            .into_iter()
+            .map(|candidate| PickItem {
+                label: self.registry.describe(&candidate),
+                note: confidence_note(candidate.confidence),
+                action: PickAction::Reopen(candidate),
+            })
+            .collect();
+        self.mode = Mode::Picker(Picker {
+            title: "Read file as".to_string(),
+            items,
+            selected: 0,
+        });
+    }
+
+    /// `x`: the readings of the selected node's content.
+    fn open_node_picker(&mut self) {
+        let Some(view) = self.view() else { return };
+        let Some(path) = view.selected.clone() else {
+            return;
+        };
+        let Some((layer, node)) = view.doc.resolve(&path) else {
+            return;
+        };
+        if !node.children.is_empty() {
+            self.message = Some("the node has children; decode one of them instead".to_string());
+            return;
+        }
+        let payload = layer.content(path.id).get(node.payload_skip()..);
+        let Some(payload) = payload.filter(|p| !p.is_empty()) else {
+            self.message = Some("the node has no content to decode".to_string());
+            return;
+        };
+        let mut items: Vec<PickItem> = self
+            .registry
+            .readings(payload)
+            .into_iter()
+            .map(|candidate| PickItem {
+                label: self.registry.describe(&candidate),
+                note: confidence_note(candidate.confidence),
+                action: PickAction::Embed(path.clone(), candidate),
+            })
+            .collect();
+        if node.embedded.is_some() {
+            items.push(PickItem {
+                label: "Remove nested decoding".to_string(),
+                note: "",
+                action: PickAction::Unembed(path.clone()),
+            });
+        }
+        let title = format!(
+            "Decode content of {} as",
+            self.registry.type_name(layer, path.id)
+        );
+        self.mode = Mode::Picker(Picker {
+            title,
+            items,
+            selected: 0,
+        });
+    }
+
+    fn picker_key(&mut self, key: KeyEvent, mut picker: Picker) {
+        let last = picker.items.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Enter => {
+                if let Some(item) = picker.items.get(picker.selected) {
+                    self.apply(item.action.clone());
+                }
+                return;
+            }
+            KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
+            KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
+            KeyCode::Home | KeyCode::PageUp => picker.selected = 0,
+            KeyCode::End | KeyCode::PageDown => picker.selected = last,
+            _ => {}
+        }
+        self.mode = Mode::Picker(picker);
+    }
+
+    fn apply(&mut self, action: PickAction) {
+        let App {
+            registry,
+            views,
+            active,
+            opts,
+            ..
+        } = self;
+        let Some(view) = views.get_mut(*active) else {
+            return;
+        };
+        match action {
+            PickAction::Reopen(candidate) => {
+                let source = std::mem::take(&mut view.doc.source);
+                let doc = registry.open_as(source, &candidate, opts);
+                let errors = doc.count(Severity::Error);
+                *view = DocView::new(doc);
+                self.message = Some(format!(
+                    "file read as {}{}",
+                    registry.describe(&candidate),
+                    error_note(errors)
+                ));
+            }
+            PickAction::Embed(path, candidate) => {
+                let result = match view.doc.layer_mut(&path.hosts) {
+                    Some(layer) => registry.embed(layer, path.id, &candidate, Origin::User, opts),
+                    None => Err("the node no longer exists".to_string()),
+                };
+                match result {
+                    Ok(()) => {
+                        view.doc.refinish(&path.hosts);
+                        view.forget_below(&path);
+                        // Show what was asked for: two levels, as on open.
+                        view.expanded.insert(path.clone());
+                        for child in view.doc.children_of(&path) {
+                            view.open_levels(child, 2);
+                        }
+                        view.rebuild_rows();
+                        let errors = view
+                            .doc
+                            .resolve(&path)
+                            .and_then(|(_, n)| n.embedded.as_ref())
+                            .map_or(0, |e| e.doc.count(Severity::Error));
+                        self.message = Some(format!(
+                            "content decoded as {}{}",
+                            registry.describe(&candidate),
+                            error_note(errors)
+                        ));
+                    }
+                    Err(message) => self.message = Some(message),
+                }
+            }
+            PickAction::Unembed(path) => {
+                if let Some(layer) = view.doc.layer_mut(&path.hosts) {
+                    registry.unembed(layer, path.id);
+                }
+                view.doc.refinish(&path.hosts);
+                view.expanded.remove(&path);
+                view.forget_below(&path);
+                self.message = Some("nested decoding removed".to_string());
+            }
+        }
+    }
+}
+
+fn error_note(errors: usize) -> String {
+    match errors {
+        0 => String::new(),
+        1 => ", with 1 error".to_string(),
+        n => format!(", with {n} errors"),
     }
 }
 
@@ -339,13 +876,13 @@ fn tree_key(view: &mut DocView, code: KeyCode, shift: bool) {
         KeyCode::Home => view.select_row(0),
         KeyCode::End => view.select_row(view.rows.len().saturating_sub(1)),
         KeyCode::Right if shift => {
-            if let Some(id) = view.selected {
-                view.set_subtree_expanded(id, true);
+            if let Some(path) = view.selected.clone() {
+                view.set_subtree_expanded(&path, true);
             }
         }
         KeyCode::Left if shift => {
-            if let Some(id) = view.selected {
-                view.set_subtree_expanded(id, false);
+            if let Some(path) = view.selected.clone() {
+                view.set_subtree_expanded(&path, false);
             }
         }
         KeyCode::Right => view.right(),
@@ -368,15 +905,14 @@ fn detail_key(view: &mut DocView, code: KeyCode) {
 fn hex_key(view: &mut DocView, code: KeyCode) {
     let row = view.bytes_per_row as isize;
     let page = row * view.hex_height.saturating_sub(1).max(1) as isize;
+    let len = view.layer().buffer.len();
     match code {
         KeyCode::Left => view.move_hex_cursor(-1),
         KeyCode::Right => view.move_hex_cursor(1),
         // At the first and last row, vertical movement stays put instead
         // of jumping to the ends of the buffer.
         KeyCode::Up if view.hex_cursor >= view.bytes_per_row => view.move_hex_cursor(-row),
-        KeyCode::Down if view.hex_cursor + view.bytes_per_row < view.doc.buffer.len() => {
-            view.move_hex_cursor(row)
-        }
+        KeyCode::Down if view.hex_cursor + view.bytes_per_row < len => view.move_hex_cursor(row),
         KeyCode::Up | KeyCode::Down => {}
         KeyCode::PageUp => view.move_hex_cursor(-page),
         KeyCode::PageDown => view.move_hex_cursor(page),

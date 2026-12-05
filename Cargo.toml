@@ -3,8 +3,16 @@ name = "enctree"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["ber", "pem"]
+# Formats compiled into the binary. `raw` and the text wrappers are always
+# present.
+ber = []
+pem = []
+
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.23.1"
 clap = { version = "4.6.10", features = ["derive"] }
 num-bigint = "0.5.1"
 ratatui = "0.30.2"

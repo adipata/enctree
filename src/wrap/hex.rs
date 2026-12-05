@@ -1,8 +1,8 @@
 //! Hex text: tolerates spaces, colons, `0x` prefixes, line breaks, and the
 //! offset and ASCII columns of `xxd` and `hexdump -C` style dumps.
 
-use super::{Transform, TransformError};
-use crate::core::{Confidence, WrapperId};
+use super::{Transform, TransformError, join_lines, line_style};
+use crate::core::{Confidence, TextStyle, WrapperId};
 
 pub const ID: WrapperId = WrapperId("hex");
 
@@ -28,22 +28,77 @@ impl Transform for Hex {
         decode(text)
     }
 
-    fn encode(&self, bytes: &[u8]) -> Vec<u8> {
-        encode(bytes)
+    fn style(&self, text: &[u8]) -> TextStyle {
+        style(text)
+    }
+
+    fn encode(&self, bytes: &[u8], style: &TextStyle) -> Vec<u8> {
+        encode(bytes, style)
     }
 }
 
 /// Lower-case hex, 32 bytes per line.
-pub fn encode(bytes: &[u8]) -> Vec<u8> {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut out = Vec::with_capacity(bytes.len() * 2 + bytes.len() / 32 + 1);
-    for line in bytes.chunks(32) {
-        for b in line {
-            out.push(DIGITS[(b >> 4) as usize]);
-            out.push(DIGITS[(b & 15) as usize]);
+pub const DEFAULT_STYLE: TextStyle = TextStyle {
+    line_width: 32,
+    newline: crate::core::Newline::Lf,
+    final_newline: true,
+    padding: false,
+    uppercase: false,
+    separator: None,
+};
+
+/// Layout of plain hex text: case, the separator between bytes and the
+/// number of bytes per line. Dumps with offset columns and `0x` lists are
+/// described by the nearest plain layout.
+pub fn style(text: &[u8]) -> TextStyle {
+    let lines = line_style(text);
+    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+    let separator = match text {
+        [a, b, sep @ (b' ' | b':' | b'-'), ..]
+            if a.is_ascii_hexdigit() && b.is_ascii_hexdigit() =>
+        {
+            Some(*sep)
         }
-        out.push(b'\n');
+        _ => None,
+    };
+    let per_byte = if separator.is_some() { 3 } else { 2 };
+    TextStyle {
+        // A separated line of n bytes is 3n - 1 characters, or 3n when the
+        // separator is also written at the end of the line.
+        line_width: (lines.line_width + per_byte - 2) / per_byte,
+        uppercase: text.iter().any(|b| (b'A'..=b'F').contains(b)),
+        separator,
+        ..lines
     }
+}
+
+pub fn encode(bytes: &[u8], style: &TextStyle) -> Vec<u8> {
+    let digits: &[u8; 16] = if style.uppercase {
+        b"0123456789ABCDEF"
+    } else {
+        b"0123456789abcdef"
+    };
+    let per_line = if style.line_width == 0 {
+        bytes.len().max(1)
+    } else {
+        style.line_width
+    };
+    let lines: Vec<Vec<u8>> = bytes
+        .chunks(per_line)
+        .map(|chunk| {
+            let mut line = Vec::with_capacity(chunk.len() * 3);
+            for (i, b) in chunk.iter().enumerate() {
+                if let Some(sep) = style.separator.filter(|_| i > 0) {
+                    line.push(sep);
+                }
+                line.push(digits[(b >> 4) as usize]);
+                line.push(digits[(b & 15) as usize]);
+            }
+            line
+        })
+        .collect();
+    let mut out = Vec::new();
+    join_lines(lines.iter().map(|l| l.as_slice()), style, &mut out);
     out
 }
 
@@ -269,6 +324,23 @@ mod tests {
     #[test]
     fn encode_round_trips() {
         let bytes: Vec<u8> = (0..=255).collect();
-        assert_eq!(decode(&encode(&bytes)).unwrap(), bytes);
+        assert_eq!(decode(&encode(&bytes, &DEFAULT_STYLE)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn plain_layouts_are_reproduced() {
+        for text in [
+            "3082034a300d0609",
+            "3082034a300d0609\n",
+            "3082034A\n300D0609\n",
+            "3082034a\r\n300d0609\r\n",
+            "30 82 03 4A\n30 0D 06 09",
+            "30:82:03:4a:30:0d:06:09\n",
+            "3082\n034a\n30\n",
+        ] {
+            let bytes = decode(text.as_bytes()).unwrap();
+            let again = encode(&bytes, &style(text.as_bytes()));
+            assert_eq!(String::from_utf8(again).unwrap(), text);
+        }
     }
 }

@@ -7,9 +7,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
-use super::app::{App, DocView, Focus};
-use crate::core::{Severity, Value};
-use crate::format::Format;
+use super::app::{App, DocView, Focus, Mode, Picker};
+use crate::core::{Document, Origin, Severity, Value};
+use crate::registry::Registry;
 
 /// Hex pane: header (and end-of-contents) bytes of the selected node.
 pub const HEADER_STYLE: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
@@ -19,6 +19,8 @@ pub const CONTENT_STYLE: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const TYPE_STYLE: Style = Style::new().fg(Color::Cyan);
 const KEY_STYLE: Style = Style::new().fg(Color::DarkGray);
+/// Tree: rows that match the search.
+pub const HIT_STYLE: Style = Style::new().fg(Color::Yellow);
 
 fn severity_style(severity: Severity) -> Style {
     match severity {
@@ -36,7 +38,7 @@ fn severity_mark(severity: Severity) -> &'static str {
     }
 }
 
-fn pane(title: &str, focused: bool) -> Block<'_> {
+fn pane(title: &str, focused: bool) -> Block<'static> {
     let style = if focused {
         Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)
     } else {
@@ -79,7 +81,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let focus = app.focus;
     let tree_block = pane("Tree", focus == Focus::Tree);
     let detail_block = pane("Detail", focus == Focus::Detail);
-    let hex_block = pane("Hex", focus == Focus::Hex);
+    let hex_title = match app.view() {
+        Some(view) => hex_title(&app.registry, view),
+        None => "Hex".to_string(),
+    };
+    let hex_block = pane(&hex_title, focus == Focus::Hex);
     let tree_inner = tree_block.inner(tree_area);
     let detail_inner = detail_block.inner(detail_area);
     let hex_inner = hex_block.inner(hex_area);
@@ -88,23 +94,49 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(hex_block, hex_area);
 
     let active = app.active;
+    let registry = &app.registry;
     if let Some(view) = app.views.get_mut(active) {
-        let format = app.registry.format(view.doc.format);
         let (per_row, ascii) = hex_layout(hex_inner.width);
         view.sync_scroll(
             usize::from(tree_inner.height),
             usize::from(hex_inner.height),
             per_row,
         );
-        draw_tree(frame, view, format, tree_inner, focus == Focus::Tree);
-        draw_detail(frame, view, format, detail_inner);
+        draw_tree(frame, view, registry, tree_inner, focus == Focus::Tree);
+        draw_detail(frame, view, registry, detail_inner);
         draw_hex(frame, view, hex_inner, focus == Focus::Hex, ascii);
-        draw_status(frame, view, format, status_area);
+        draw_status(
+            frame,
+            view,
+            registry,
+            &app.mode,
+            app.message.as_deref(),
+            status_area,
+        );
     }
 
-    if app.show_help {
-        draw_help(frame);
+    match &app.mode {
+        Mode::Help => draw_help(frame),
+        Mode::Picker(picker) => draw_picker(frame, picker),
+        _ => {}
     }
+}
+
+/// `Hex`, or inside a nested document the way down to it:
+/// `Hex · PEM CERTIFICATE › BER`.
+fn hex_title(registry: &Registry, view: &DocView) -> String {
+    let Some(path) = view.selected.as_ref().filter(|p| p.depth() > 0) else {
+        return "Hex".to_string();
+    };
+    let mut parts = Vec::new();
+    for (i, &host) in path.hosts.iter().enumerate() {
+        if let Some(layer) = view.doc.layer(&path.hosts[..i]) {
+            parts.push(registry.type_name(layer, host));
+        }
+    }
+    let format = registry.format(view.layer().format);
+    parts.push(format.map_or("?", |f| f.name()).to_string());
+    format!("Hex · {}", parts.join(" › "))
 }
 
 fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
@@ -125,20 +157,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn type_name(format: Option<&dyn Format>, view: &DocView, id: crate::core::NodeId) -> String {
-    match format {
-        Some(f) => f.type_name(view.doc.node(id)),
-        None => "?".to_string(),
-    }
-}
-
-fn draw_tree(
-    frame: &mut Frame,
-    view: &DocView,
-    format: Option<&dyn Format>,
-    area: Rect,
-    focused: bool,
-) {
+fn draw_tree(frame: &mut Frame, view: &DocView, registry: &Registry, area: Rect, focused: bool) {
     if view.rows().is_empty() {
         frame.render_widget(Paragraph::new(Span::styled("(empty)", DIM)), area);
         return;
@@ -148,11 +167,12 @@ fn draw_tree(
         .iter()
         .skip(view.tree_scroll)
         .take(usize::from(area.height))
-        .map(|row| {
-            let node = view.doc.node(row.id);
-            let marker = if node.children.is_empty() {
+        .filter_map(|row| {
+            let (layer, node) = view.doc.resolve(&row.path)?;
+            let id = row.path.id;
+            let marker = if !view.doc.has_children(&row.path) {
                 "• "
-            } else if view.is_expanded(row.id) {
+            } else if view.is_expanded(&row.path) {
                 "▾ "
             } else {
                 "▸ "
@@ -161,23 +181,41 @@ fn draw_tree(
             if let Some(label) = &node.label {
                 spans.push(Span::raw(format!("{}  ", label.name)));
             }
-            spans.push(Span::styled(type_name(format, view, row.id), TYPE_STYLE));
+            spans.push(Span::styled(registry.type_name(layer, id), TYPE_STYLE));
             if node.value == Value::Container {
                 spans.push(Span::styled(format!(" ({})", node.children.len()), DIM));
             } else {
-                let summary = view.doc.value_summary(row.id);
+                let summary = layer.value_summary(id);
                 if !summary.is_empty() {
                     spans.push(Span::raw(format!("  {summary}")));
                 }
             }
-            if let Some(severity) = view.doc.subtree_severity(row.id) {
+            // What the content was decoded as; a guess carries a `?`.
+            if let Some(embedded) = &node.embedded {
+                let name = registry
+                    .format(embedded.doc.format)
+                    .map_or("?", |f| f.name());
+                let guess = if embedded.origin == Origin::Suggested {
+                    "?"
+                } else {
+                    ""
+                };
+                spans.push(Span::styled(format!("  → {name}{guess}"), DIM));
+            }
+            if let Some(severity) = layer.subtree_severity(id) {
                 spans.push(Span::styled(
                     format!(" {}", severity_mark(severity)),
                     severity_style(severity),
                 ));
             }
             let mut line = Line::from(spans);
-            if view.selected == Some(row.id) {
+            if view.is_hit(&row.path) {
+                // The whole row, over the colours of its parts.
+                for span in &mut line.spans {
+                    span.style = span.style.patch(HIT_STYLE);
+                }
+            }
+            if view.selected.as_ref() == Some(&row.path) {
                 // Reversed when the tree has focus, a quieter bar otherwise.
                 line = if focused {
                     line.patch_style(Style::new().add_modifier(Modifier::REVERSED))
@@ -185,17 +223,22 @@ fn draw_tree(
                     line.patch_style(Style::new().bg(Color::DarkGray).fg(Color::White))
                 };
             }
-            line
+            Some(line)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn draw_detail(frame: &mut Frame, view: &mut DocView, format: Option<&dyn Format>, area: Rect) {
-    let Some(id) = view.selected else {
+fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area: Rect) {
+    let Some((layer, node)) = view.selected_node() else {
         return;
     };
-    let node = view.doc.node(id);
+    let id = view
+        .selected
+        .as_ref()
+        .map(|p| p.id)
+        .unwrap_or_else(|| layer.roots[0]);
+    let format = registry.format(layer.format);
     let field = |name: &str, value: String| {
         Line::from(vec![
             Span::styled(format!("{name:<8}"), KEY_STYLE),
@@ -211,12 +254,12 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, format: Option<&dyn Format
         ));
     }
     title.push(Span::styled(
-        type_name(format, view, id),
+        registry.type_name(layer, id),
         TYPE_STYLE.add_modifier(Modifier::BOLD),
     ));
     let mut lines = vec![Line::from(title)];
 
-    for (name, value) in view.doc.value_details(id) {
+    for (name, value) in layer.value_details(id) {
         lines.push(field(name, value));
     }
     let span = node.span;
@@ -229,14 +272,25 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, format: Option<&dyn Format
     }
     lines.push(field("offset", position));
     if let Some(format) = format {
-        for (name, value) in format.header_details(node) {
+        for (name, value) in format.header_details(layer, id) {
             lines.push(field(name, value));
         }
+    }
+    if let Some(embedded) = &node.embedded {
+        lines.push(field(
+            "nested",
+            format!(
+                "{} · {} · {}",
+                registry.describe_embedded(embedded),
+                plural(embedded.doc.buffer.len(), "byte"),
+                embedded.origin.label()
+            ),
+        ));
     }
 
     // Three separate verdicts. Validation rule sets and verification come
     // in later milestones and show as not checked.
-    let decoded = match view.doc.subtree_severity(id) {
+    let decoded = match layer.subtree_severity(id) {
         Some(Severity::Error) => Span::styled("✗", severity_style(Severity::Error)),
         _ => Span::styled("✓", Style::new().fg(Color::Green)),
     };
@@ -273,13 +327,13 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, format: Option<&dyn Format
 
 #[allow(clippy::needless_range_loop)] // offsets drive styling as well as indexing
 fn draw_hex(frame: &mut Frame, view: &DocView, area: Rect, focused: bool, ascii: bool) {
-    let buffer = &view.doc.buffer;
+    let buffer = &view.layer().buffer;
     if buffer.is_empty() {
         frame.render_widget(Paragraph::new(Span::styled("(no bytes)", DIM)), area);
         return;
     }
     let per_row = view.bytes_per_row;
-    let span = view.selected.map(|id| view.doc.node(id).span);
+    let span = view.selected_node().map(|(_, node)| node.span);
     let style_of = |offset: usize| {
         let mut style = match span {
             Some(s) if s.content().contains(&offset) => CONTENT_STYLE,
@@ -336,25 +390,88 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-fn draw_status(frame: &mut Frame, view: &DocView, format: Option<&dyn Format>, area: Rect) {
-    let doc = &view.doc;
-    let mut parts = vec![format.map_or("?", |f| f.name()).to_string()];
-    if let Some(wrapper) = doc.wrapper {
-        parts.push(format!("from {}", wrapper.0));
+/// `PEM`, or for wrapped text what it carries: `BER · from hex`.
+fn describe_doc(registry: &Registry, doc: &Document) -> String {
+    let name = |d: &Document| registry.format(d.format).map_or("?", |f| f.name());
+    let wrapped = doc
+        .roots
+        .first()
+        .and_then(|&root| doc.node(root).embedded.as_ref())
+        .filter(|e| e.origin == Origin::Wrapper && doc.format == crate::format::raw::ID);
+    match wrapped {
+        Some(embedded) => {
+            let mut text = name(&embedded.doc).to_string();
+            for step in &embedded.steps {
+                text.push_str(&format!(" · from {}", step.wrapper.0));
+            }
+            text
+        }
+        None => name(doc).to_string(),
     }
-    parts.push(plural(doc.buffer.len(), "byte"));
-    let mut spans = vec![Span::raw(format!(" {}", parts.join(" · ")))];
-    for severity in [Severity::Error, Severity::Warning] {
-        let n = doc.count(severity);
-        if n > 0 {
-            spans.push(Span::raw(" · "));
+}
+
+fn draw_status(
+    frame: &mut Frame,
+    view: &DocView,
+    registry: &Registry,
+    mode: &Mode,
+    message: Option<&str>,
+    area: Rect,
+) {
+    let doc = &view.doc;
+    let mut spans = Vec::new();
+    let mut hints = "? help  / search  x decode as  q quit ";
+    let hit_count = |spans: &mut Vec<Span>| {
+        let total = view.hits().len();
+        let text = match view.current_hit() {
+            _ if total == 0 => "no matches".to_string(),
+            Some(i) => format!("{} of {total}", i + 1),
+            None if total == 1 => "1 match".to_string(),
+            None => format!("{total} matches"),
+        };
+        spans.push(Span::styled(text, HIT_STYLE));
+    };
+    match mode {
+        Mode::Search { input, .. } => {
+            spans.push(Span::raw(format!(" /{input}█  ")));
+            if !input.trim().is_empty() {
+                hit_count(&mut spans);
+            }
+            hints = "Enter keep  Esc cancel ";
+        }
+        Mode::Goto { input } => {
+            spans.push(Span::raw(format!(" go to offset: {input}█")));
+            hints = "decimal or 0x hex  Enter go  Esc cancel ";
+        }
+        _ if message.is_some() => {
             spans.push(Span::styled(
-                plural(n, severity.label()),
-                severity_style(severity),
+                format!(" {}", message.unwrap_or_default()),
+                HIT_STYLE,
             ));
         }
+        _ => {
+            let parts = [
+                describe_doc(registry, doc),
+                plural(doc.buffer.len(), "byte"),
+            ];
+            spans.push(Span::raw(format!(" {}", parts.join(" · "))));
+            for severity in [Severity::Error, Severity::Warning] {
+                let n = doc.count(severity);
+                if n > 0 {
+                    spans.push(Span::raw(" · "));
+                    spans.push(Span::styled(
+                        plural(n, severity.label()),
+                        severity_style(severity),
+                    ));
+                }
+            }
+            if !view.query.is_empty() {
+                spans.push(Span::raw(format!(" · /{}  ", view.query)));
+                hit_count(&mut spans);
+                hints = "n next  N previous  Esc clear ";
+            }
+        }
     }
-    let hints = "? help  Tab pane  q quit ";
     let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
     let pad = usize::from(area.width).saturating_sub(used + hints.chars().count());
     spans.push(Span::raw(" ".repeat(pad)));
@@ -371,6 +488,11 @@ const HELP: &[(&str, &str)] = &[
     ("Tab / Shift+Tab", "Cycle focus: tree, detail, hex"),
     ("Alt+← Alt+→, Alt+1..9", "Switch file"),
     ("Ctrl+W", "Close file"),
+    ("/", "Search names, types, values, hex bytes"),
+    ("n / N", "Next / previous search hit"),
+    ("g", "Go to offset (decimal or 0x hex)"),
+    ("x", "Decode content as... (or remove it)"),
+    ("f", "Choose how the file is read"),
     ("?", "This help"),
     ("q", "Quit"),
     ("", ""),
@@ -378,16 +500,62 @@ const HELP: &[(&str, &str)] = &[
     ("", "the deepest node covering that byte"),
 ];
 
-fn draw_help(frame: &mut Frame) {
-    let area = frame.area();
-    let width = 66.min(area.width);
-    let height = (HELP.len() as u16 + 2).min(area.height);
-    let popup = Rect {
+/// A rectangle of at most the given size in the middle of the screen.
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
         width,
         height,
-    };
+    }
+}
+
+fn draw_picker(frame: &mut Frame, picker: &Picker) {
+    let label_width = picker
+        .items
+        .iter()
+        .map(|i| i.label.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(12);
+    let width = (label_width + 26).max(picker.title.chars().count() + 4);
+    let popup = centered(
+        frame.area(),
+        width.min(usize::from(u16::MAX)) as u16,
+        (picker.items.len() + 3).min(usize::from(u16::MAX)) as u16,
+    );
+    let visible = usize::from(popup.height.saturating_sub(3)).max(1);
+    let first = (picker.selected + 1).saturating_sub(visible);
+    let mut lines: Vec<Line> = picker
+        .items
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(visible)
+        .map(|(i, item)| {
+            let line = Line::from(vec![
+                Span::raw(format!(" {:<label_width$}  ", item.label)),
+                Span::styled(item.note, DIM),
+            ]);
+            if i == picker.selected {
+                line.patch_style(Style::new().add_modifier(Modifier::REVERSED))
+            } else {
+                line
+            }
+        })
+        .collect();
+    lines.push(Line::styled(" Enter choose  Esc cancel", DIM));
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(format!(" {} ", picker.title))),
+        popup,
+    );
+}
+
+fn draw_help(frame: &mut Frame) {
+    let popup = centered(frame.area(), 66, HELP.len() as u16 + 2);
     let lines: Vec<Line> = HELP
         .iter()
         .map(|(keys, action)| {
