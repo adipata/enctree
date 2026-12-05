@@ -447,14 +447,18 @@ impl DocView {
         if let Some(row) = self.selected_row() {
             self.tree_scroll = keep_visible(self.tree_scroll, row, self.tree_height);
         }
+        // A pane that grew, or a tree that shrank, leaves no empty rows
+        // below the last line while there are lines above the first.
+        let last_page = self.rows.len().saturating_sub(self.tree_height);
+        self.tree_scroll = self.tree_scroll.min(last_page);
         let cursor_row = self.hex_cursor / self.bytes_per_row;
         let visible = self.hex_scroll..self.hex_scroll + self.hex_height;
+        let rows = self.layer().buffer.len().div_ceil(self.bytes_per_row);
+        let last_page = rows.saturating_sub(self.hex_height);
         if std::mem::take(&mut self.reveal_in_hex) && !visible.contains(&cursor_row) {
-            let rows = self.layer().buffer.len().div_ceil(self.bytes_per_row);
-            let last_page = rows.saturating_sub(self.hex_height);
             self.hex_scroll = cursor_row.saturating_sub(1).min(last_page);
         }
-        self.hex_scroll = keep_visible(self.hex_scroll, cursor_row, self.hex_height);
+        self.hex_scroll = keep_visible(self.hex_scroll, cursor_row, self.hex_height).min(last_page);
     }
 }
 

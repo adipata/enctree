@@ -417,15 +417,15 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
         ]));
     }
 
-    // Stop scrolling once the last line is at the top.
-    let max_scroll = lines.len().saturating_sub(1).min(usize::from(u16::MAX)) as u16;
-    view.detail_scroll = view.detail_scroll.min(max_scroll);
-    frame.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .scroll((view.detail_scroll, 0)),
-        area,
-    );
+    // Scroll only as far as there is text below the pane. Wrapped lines
+    // count as the rows they take at this width.
+    let detail = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let rows = detail.line_count(area.width);
+    let max_scroll = rows.saturating_sub(usize::from(area.height));
+    view.detail_scroll = view
+        .detail_scroll
+        .min(max_scroll.min(usize::from(u16::MAX)) as u16);
+    frame.render_widget(detail.scroll((view.detail_scroll, 0)), area);
 }
 
 #[allow(clippy::needless_range_loop)] // offsets drive styling as well as indexing

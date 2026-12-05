@@ -759,3 +759,72 @@ fn decode_as_dialog_for_the_file() {
     assert!(screen.status().contains("BER · from hex · 995 bytes"));
     assert!(!screen.status().contains("error"));
 }
+
+#[test]
+fn detail_scrolls_only_past_what_fits() {
+    // Everything about the root fits: the keys leave the pane alone.
+    let mut screen = Screen::new(app(&[("cert.der", CERT)]), 140, 40);
+    let before = screen.text();
+    screen.key(KeyCode::Tab);
+    assert_eq!(screen.app.focus, Focus::Detail);
+    for key in [KeyCode::Down, KeyCode::PageDown, KeyCode::PageDown] {
+        screen.key(key);
+        assert_eq!(screen.app.view().unwrap().detail_scroll, 0);
+    }
+    assert!(screen.text().contains("offset  0  header 4  length 485"));
+    screen.key(KeyCode::BackTab);
+    assert_eq!(screen.text(), before);
+
+    // A small screen cuts the text off: it scrolls, and stops with the
+    // last line at the bottom of the pane instead of at its top.
+    let mut screen = Screen::new(app(&[("cert.der", CERT)]), 60, 10);
+    assert!(!screen.text().contains("verified –"));
+    screen.key(KeyCode::Tab);
+    for _ in 0..20 {
+        screen.key(KeyCode::PageDown);
+    }
+    let end = screen.app.view().unwrap().detail_scroll;
+    assert!(end > 0);
+    let text = screen.text();
+    assert!(text.contains("verified –"));
+    // No row of the pane is left empty below the text.
+    let detail_rows = text
+        .lines()
+        .skip_while(|l| !l.contains(" Detail "))
+        .skip(1)
+        .take_while(|l| !l.contains(" Hex ") && !l.contains('└'))
+        .map(|l| l.rsplit('│').nth(1).unwrap_or("").trim().to_string())
+        .collect::<Vec<_>>();
+    assert!(!detail_rows.is_empty());
+    assert!(detail_rows.iter().all(|row| !row.is_empty()), "{text}");
+    screen.key(KeyCode::Down);
+    assert_eq!(screen.app.view().unwrap().detail_scroll, end);
+
+    // A screen that grows shows the whole text again.
+    screen.terminal.backend_mut().resize(140, 40);
+    screen.draw();
+    assert_eq!(screen.app.view().unwrap().detail_scroll, 0);
+    assert!(screen.text().contains("offset  0  header 4  length 485"));
+}
+
+#[test]
+fn tree_and_hex_fill_a_screen_that_grows() {
+    let mut screen = Screen::new(app(&[("cert.der", CERT)]), 140, 10);
+    screen.key_mod(KeyCode::Right, KeyModifiers::SHIFT);
+    screen.key(KeyCode::End);
+    assert!(screen.app.view().unwrap().tree_scroll > 0);
+    screen.key(KeyCode::Tab);
+    screen.key(KeyCode::Tab);
+    for _ in 0..10 {
+        screen.key(KeyCode::Down);
+    }
+    assert!(screen.app.view().unwrap().hex_scroll > 0);
+
+    // Tall enough for every row of both panes: nothing stays scrolled off.
+    screen.terminal.backend_mut().resize(140, 200);
+    screen.draw();
+    let view = screen.app.view().unwrap();
+    assert_eq!(view.tree_scroll, 0);
+    assert_eq!(view.hex_scroll, 0);
+    assert!(screen.text().contains("00000000 30 46 02 21"));
+}
