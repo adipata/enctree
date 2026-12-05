@@ -1014,10 +1014,7 @@ impl Format for Json {
         doc.live()
             .filter_map(|(id, _)| {
                 let name = printable(&key(doc, id)?);
-                Some((
-                    id,
-                    Label::new(name),
-                ))
+                Some((id, Label::new(name)))
             })
             .collect()
     }

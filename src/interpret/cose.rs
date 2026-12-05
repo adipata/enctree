@@ -72,18 +72,38 @@ fn message(kind: &str) -> Option<&'static Message> {
 /// Header parameters (IANA "COSE Header Parameters").
 const HEADERS: &[(i64, &str, &str)] = &[
     (1, "alg", "Cryptographic algorithm"),
-    (2, "crit", "Critical header parameters that must be understood"),
+    (
+        2,
+        "crit",
+        "Critical header parameters that must be understood",
+    ),
     (3, "content type", "Content type of the payload"),
     (4, "kid", "Key identifier"),
     (5, "IV", "Full initialization vector"),
     (6, "Partial IV", "Partial initialization vector"),
     (7, "counter signature", "Counter signature (deprecated)"),
-    (9, "CounterSignature0", "Abbreviated counter signature (deprecated)"),
-    (10, "kid context", "Identifies the context for the key identifier"),
+    (
+        9,
+        "CounterSignature0",
+        "Abbreviated counter signature (deprecated)",
+    ),
+    (
+        10,
+        "kid context",
+        "Identifies the context for the key identifier",
+    ),
     (11, "Countersignature version 2", "Countersignature"),
-    (12, "Countersignature0 version 2", "Abbreviated countersignature"),
+    (
+        12,
+        "Countersignature0 version 2",
+        "Abbreviated countersignature",
+    ),
     (13, "kcwt", "A CWT containing a COSE_Key in a cnf claim"),
-    (14, "kccs", "A CWT Claims Set containing a COSE_Key in a cnf claim"),
+    (
+        14,
+        "kccs",
+        "A CWT Claims Set containing a COSE_Key in a cnf claim",
+    ),
     (15, "CWT Claims", "Location-independent CWT claims"),
     (16, "typ", "Content type of the complete COSE object"),
     (32, "x5bag", "An unordered bag of X.509 certificates"),
@@ -225,7 +245,10 @@ fn key_parameter(kty: Option<i64>, label: i64) -> Option<(&'static str, &'static
 }
 
 fn named(names: ValueNames, value: i64) -> Option<&'static str> {
-    names.iter().find(|(n, _)| *n == value).map(|(_, name)| *name)
+    names
+        .iter()
+        .find(|(n, _)| *n == value)
+        .map(|(_, name)| *name)
 }
 
 pub fn int(doc: &Document, id: NodeId) -> Option<i64> {
@@ -319,18 +342,17 @@ fn is_mac_algorithm(alg: i64) -> bool {
 fn untagged(doc: &Document, array: NodeId) -> Option<(&'static str, Confidence)> {
     let parts = &doc.node(array).children;
     let alg = header_int(doc, array, 1);
-    let by_alg = |signature: &'static str, other: &'static str, is_other: fn(i64) -> bool| {
-        match alg {
-            Some(alg) if is_signature_algorithm(alg) => (signature, Confidence::Medium),
-            Some(alg) if is_other(alg) => (other, Confidence::Medium),
-            _ => (signature, Confidence::Low),
-        }
+    let by_alg = |signature: &'static str, other: &'static str, is_other: fn(i64) -> bool| match alg
+    {
+        Some(alg) if is_signature_algorithm(alg) => (signature, Confidence::Medium),
+        Some(alg) if is_other(alg) => (other, Confidence::Medium),
+        _ => (signature, Confidence::Low),
     };
     Some(match parts.len() {
         3 => ("COSE_Encrypt0", Confidence::Medium),
-        4 if is_major(doc, parts[3], 4) => by_alg("COSE_Sign", "COSE_Encrypt", |alg| {
-            !is_mac_algorithm(alg)
-        }),
+        4 if is_major(doc, parts[3], 4) => {
+            by_alg("COSE_Sign", "COSE_Encrypt", |alg| !is_mac_algorithm(alg))
+        }
         4 => by_alg("COSE_Sign1", "COSE_Mac0", is_mac_algorithm),
         5 => ("COSE_Mac", Confidence::Medium),
         _ => return None,
@@ -381,7 +403,9 @@ impl Reader<'_> {
     fn headers(&mut self, map: NodeId) {
         let doc = self.doc;
         for (entry, key, value) in entries(doc, map) {
-            let Some(number) = int(doc, key) else { continue };
+            let Some(number) = int(doc, key) else {
+                continue;
+            };
             let Some(&(_, name, about)) = HEADERS.iter().find(|(n, _, _)| *n == number) else {
                 continue;
             };
@@ -491,9 +515,10 @@ impl Reader<'_> {
             let (fits, wanted) = match part_name {
                 "protected" => (major == Some(2), "a byte string"),
                 "unprotected" => (major == Some(5), "a map"),
-                "payload" | "ciphertext" => {
-                    (major == Some(2) || nil, "a byte string, or nil when detached")
-                }
+                "payload" | "ciphertext" => (
+                    major == Some(2) || nil,
+                    "a byte string, or nil when detached",
+                ),
                 "signature" | "tag" => (major == Some(2), "a byte string"),
                 _ => (major == Some(4), "an array"),
             };
@@ -545,7 +570,10 @@ impl Reader<'_> {
             parts.get(index).copied()
         };
         // What a signature or a tag was computed over.
-        let body: Vec<NodeId> = part("protected").into_iter().chain(part("payload")).collect();
+        let body: Vec<NodeId> = part("protected")
+            .into_iter()
+            .chain(part("payload"))
+            .collect();
         for name in ["signature", "tag"] {
             if let Some(signature) = part(name) {
                 self.notes.signed.push(Signed {
@@ -590,17 +618,17 @@ impl Reader<'_> {
     fn key(&mut self, map: NodeId) {
         let doc = self.doc;
         if !is_major(doc, map, 5) {
-            self.notes
-                .warn(doc, map, "cose.key", "a COSE_Key is a map");
+            self.notes.warn(doc, map, "cose.key", "a COSE_Key is a map");
             return;
         }
         let kty = get(doc, map, 1).and_then(|v| int(doc, v));
         if get(doc, map, 1).is_none() {
-            self.notes
-                .warn(doc, map, "cose.key", "kty (1) is required");
+            self.notes.warn(doc, map, "cose.key", "kty (1) is required");
         }
         for (entry, key, value) in entries(doc, map) {
-            let Some(number) = int(doc, key) else { continue };
+            let Some(number) = int(doc, key) else {
+                continue;
+            };
             let Some((name, about)) = key_parameter(kty, number) else {
                 continue;
             };
@@ -635,12 +663,8 @@ impl Reader<'_> {
                 // A compressed point gives the sign of y as a boolean.
                 && !(name == "y" && matches!(doc.node(value).value, Value::Bool(_)))
             {
-                self.notes.warn(
-                    doc,
-                    value,
-                    "cose.key",
-                    format!("{name} is a byte string"),
-                );
+                self.notes
+                    .warn(doc, value, "cose.key", format!("{name} is a byte string"));
             }
             self.notes.label(entry, label);
         }
@@ -676,7 +700,9 @@ impl Reader<'_> {
         }
         let mut times = [None; 3];
         for (entry, key, value) in entries(doc, map) {
-            let Some(number) = int(doc, key) else { continue };
+            let Some(number) = int(doc, key) else {
+                continue;
+            };
             let Some(&(_, name, about)) = CLAIMS.iter().find(|(n, _, _)| *n == number) else {
                 continue;
             };
@@ -697,12 +723,8 @@ impl Reader<'_> {
                     }
                 }
                 1 | 2 if major != Some(3) => {
-                    self.notes.warn(
-                        doc,
-                        value,
-                        "cwt.claims",
-                        format!("{name} is a text string"),
-                    );
+                    self.notes
+                        .warn(doc, value, "cwt.claims", format!("{name} is a text string"));
                 }
                 7 if major != Some(2) => {
                     self.notes
@@ -745,10 +767,7 @@ impl Interpreter for Cose {
             })
             .collect();
         kinds.extend([
-            Kind {
-                id: KEY,
-                name: KEY,
-            },
+            Kind { id: KEY, name: KEY },
             Kind {
                 id: KEY_SET,
                 name: KEY_SET,
@@ -783,7 +802,9 @@ impl Interpreter for Cose {
             }
         }
         let keys = &doc.node(body).children;
-        if is_major(doc, body, 4) && !keys.is_empty() && keys.iter().all(|&k| looks_like_key(doc, k))
+        if is_major(doc, body, 4)
+            && !keys.is_empty()
+            && keys.iter().all(|&k| looks_like_key(doc, k))
         {
             return Some((KEY_SET, Confidence::Medium));
         }
@@ -861,7 +882,10 @@ impl Interpreter for Cose {
                     vec![0xd0, 0x83, 0x43, 0xa1, 0x01, 0x01, 0xa0, 0x40],
                 ),
                 ("COSE_Key: EC2 P-256, zero coordinates", key),
-                ("COSE_Key: symmetric, empty", vec![0xa2, 0x01, 0x04, 0x20, 0x40]),
+                (
+                    "COSE_Key: symmetric, empty",
+                    vec![0xa2, 0x01, 0x04, 0x20, 0x40],
+                ),
                 (
                     "CWT claims: iss, sub, exp",
                     vec![0xa3, 0x01, 0x60, 0x02, 0x60, 0x04, 0x00],
@@ -874,4 +898,3 @@ impl Interpreter for Cose {
             .collect()
     }
 }
-

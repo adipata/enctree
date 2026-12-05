@@ -201,7 +201,10 @@ fn a_cose_message_opens_part_by_part() {
     let text = s.text();
     assert!(text.contains("→ BER"), "{text}");
     s.find("2.5.4.3");
-    assert!(s.selected_line().contains("type  OBJECT IDENTIFIER  2.5.4.3"));
+    assert!(
+        s.selected_line()
+            .contains("type  OBJECT IDENTIFIER  2.5.4.3")
+    );
 
     s.char('v');
     assert!(s.status().contains("no problems found"), "{}", s.status());
@@ -308,7 +311,10 @@ fn object_identifiers_go_by_name() {
     // The names are searched as well as the numbers.
     // The first hit is the extension, which is shown by that name.
     s.find("basicConstraints");
-    assert!(s.selected_line().starts_with("▸ Extension  SEQUENCE (3)  basicConstraints"));
+    assert!(
+        s.selected_line()
+            .starts_with("▸ Extension  SEQUENCE (3)  basicConstraints")
+    );
 }
 
 #[test]

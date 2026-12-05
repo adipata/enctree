@@ -1124,7 +1124,12 @@ proptest! {
         prop_assert_eq!(cbor::Cbor.canonical(&again, again.roots[0]).unwrap(), canonical);
         // The same value either way, as far as notation tells.
         let plain = |d: &Document| cbor::diag::print(d, d.roots[0], usize::MAX).replace("_ ", "");
-        if !f.rules(&doc).contains(&"det.map-order") && !plain(&doc).contains("(") {
+        // Keys that are rewritten can sort differently afterwards: maps
+        // are compared only when nothing in the document was rewritten.
+        let rewritten = f.rules(&doc).iter().any(|r| r.starts_with("det."));
+        let reordered = f.rules(&doc).contains(&"det.map-order")
+            || (rewritten && plain(&doc).contains('{'));
+        if !reordered && !plain(&doc).contains("(") {
             prop_assert_eq!(plain(&again), plain(&doc));
         }
 

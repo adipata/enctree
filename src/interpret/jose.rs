@@ -79,7 +79,10 @@ const ALGORITHMS: &[(&str, &str)] = &[
     ("Ed25519", "EdDSA using Ed25519"),
     ("RSA1_5", "RSAES-PKCS1-v1_5"),
     ("RSA-OAEP", "RSAES OAEP using default parameters"),
-    ("RSA-OAEP-256", "RSAES OAEP using SHA-256 and MGF1 with SHA-256"),
+    (
+        "RSA-OAEP-256",
+        "RSAES OAEP using SHA-256 and MGF1 with SHA-256",
+    ),
     ("A128KW", "AES Key Wrap using a 128-bit key"),
     ("A192KW", "AES Key Wrap using a 192-bit key"),
     ("A256KW", "AES Key Wrap using a 256-bit key"),
@@ -123,9 +126,19 @@ const KEY_MEMBERS: &[(&str, &str, bool, bool)] = &[
     ("x5u", "X.509 URL", false, false),
     ("x5c", "X.509 certificate chain", false, false),
     ("x5t", "X.509 certificate SHA-1 thumbprint", false, true),
-    ("x5t#S256", "X.509 certificate SHA-256 thumbprint", false, true),
+    (
+        "x5t#S256",
+        "X.509 certificate SHA-256 thumbprint",
+        false,
+        true,
+    ),
     ("crv", "Curve", false, false),
-    ("x", "x coordinate, or the public key of an OKP", false, true),
+    (
+        "x",
+        "x coordinate, or the public key of an OKP",
+        false,
+        true,
+    ),
     ("y", "y coordinate", false, true),
     ("n", "RSA modulus", false, true),
     ("e", "RSA public exponent", false, true),
@@ -183,7 +196,10 @@ fn seconds(doc: &Document, id: NodeId) -> Option<i64> {
 }
 
 fn describe(names: &[(&'static str, &'static str)], key: &str) -> Option<&'static str> {
-    names.iter().find(|(n, _)| *n == key).map(|(_, about)| *about)
+    names
+        .iter()
+        .find(|(n, _)| *n == key)
+        .map(|(_, about)| *about)
 }
 
 struct Reader<'a> {
@@ -337,8 +353,8 @@ impl Reader<'_> {
             let decoded = text(doc, id).and_then(|t| Base64Url.decode(t.as_bytes()).ok());
             let meaning = match key.as_str() {
                 "n" => decoded.as_ref().map(|bytes| {
-                    let bits = bytes.len() * 8
-                        - bytes.first().map_or(0, |b| b.leading_zeros() as usize);
+                    let bits =
+                        bytes.len() * 8 - bytes.first().map_or(0, |b| b.leading_zeros() as usize);
                     format!("{bits}-bit modulus")
                 }),
                 "e" => decoded.as_ref().filter(|b| b.len() <= 8).map(|bytes| {

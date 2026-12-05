@@ -101,10 +101,6 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
 }
 
 fn rsa_key(n: &[u8], e: &[u8]) -> Result<RsaPublicKey, String> {
-    RsaPublicKey::new_with_max_size(
-        BigUint::from_bytes_be(n),
-        BigUint::from_bytes_be(e),
-        16_384,
-    )
-    .map_err(|e| format!("the RSA public key is not usable: {e}"))
+    RsaPublicKey::new_with_max_size(BigUint::from_bytes_be(n), BigUint::from_bytes_be(e), 16_384)
+        .map_err(|e| format!("the RSA public key is not usable: {e}"))
 }

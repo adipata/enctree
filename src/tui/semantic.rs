@@ -26,10 +26,7 @@ impl App {
             .selected
             .as_ref()
             .map_or_else(|| Arc::from([]), |path| path.hosts.clone());
-        let format = self
-            .registry
-            .format(layer.format)
-            .map_or("?", |f| f.name());
+        let format = self.registry.format(layer.format).map_or("?", |f| f.name());
         let current = view
             .selected
             .as_ref()
@@ -53,7 +50,11 @@ impl App {
         items.extend(kinds.into_iter().map(|kind| {
             item(
                 format!("Interpret {format} as {}", kind.name),
-                if current == Some(kind.id) { "current" } else { "" },
+                if current == Some(kind.id) {
+                    "current"
+                } else {
+                    ""
+                },
                 InterpChoice::User(kind.id),
             )
         }));
@@ -184,10 +185,7 @@ impl App {
         let reading = self.registry.read(layer);
         let mut items = Vec::new();
         if reading.notes.bits.iter().any(|(id, _)| *id == node.id) {
-            items.push(PickItem::new(
-                "named bits",
-                PickAction::Bits(at.clone()),
-            ));
+            items.push(PickItem::new("named bits", PickAction::Bits(at.clone())));
         }
         if let Some((_, names)) = reading.notes.values.iter().find(|(id, _)| *id == node.id) {
             items.extend(names.iter().map(|&(value, name)| {
@@ -287,8 +285,9 @@ impl App {
 
     #[cfg(not(feature = "verify"))]
     pub(super) fn verify(&mut self) {
-        self.message =
-            Some("this build cannot verify: it was compiled without the verify feature".to_string());
+        self.message = Some(
+            "this build cannot verify: it was compiled without the verify feature".to_string(),
+        );
     }
 
     pub(super) fn ask_key_file(&mut self) {

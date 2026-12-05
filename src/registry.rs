@@ -334,12 +334,8 @@ impl Registry {
                     .max_by_key(|(.., confidence)| *confidence)
                     .map(|(i, kind, _)| (i, kind))
             };
-            let auto = !matches!(
-                doc.interp.choice,
-                InterpChoice::Off | InterpChoice::User(_)
-            );
-            let Some((interpreter, kind)) = chosen.or_else(|| auto.then(detected).flatten())
-            else {
+            let auto = !matches!(doc.interp.choice, InterpChoice::Off | InterpChoice::User(_));
+            let Some((interpreter, kind)) = chosen.or_else(|| auto.then(detected).flatten()) else {
                 continue;
             };
             interpreter.annotate(doc, root, kind.id, &mut reading.notes);

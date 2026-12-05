@@ -39,7 +39,8 @@ struct Tables {
 static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     let mut schema = Schema::default();
     let mut sets = HashMap::new();
-    let parts: [(fn(&mut Schema), RuleSet); 3] = [
+    type Define = fn(&mut Schema);
+    let parts: [(Define, RuleSet); 3] = [
         (x509::define, X509),
         (pkcs::define, PKCS),
         (cms::define, CMS),
@@ -187,11 +188,11 @@ impl Interpreter for Asn1 {
 
     /// Any type of the schema can be asked for by name.
     fn kind(&self, id: &str) -> Option<Kind> {
-        KINDS.iter().copied().find(|k| k.id == id).or_else(|| {
-            schema()
-                .get(id)
-                .map(|(name, _)| Kind { id: name, name })
-        })
+        KINDS
+            .iter()
+            .copied()
+            .find(|k| k.id == id)
+            .or_else(|| schema().get(id).map(|(name, _)| Kind { id: name, name }))
     }
 
     fn detect(&self, doc: &Document, root: NodeId) -> Option<(&'static str, Confidence)> {
@@ -314,8 +315,7 @@ fn signed(doc: &Document, matcher: &Matcher, notes: &mut Notes) {
             "CertificateList" => ("tbsCertList", "signatureValue"),
             "CertificationRequest" => ("certificationRequestInfo", "signature"),
             "SignedData" => {
-                content = child(id, "encapContentInfo")
-                    .and_then(|info| child(info, "eContent"));
+                content = child(id, "encapContentInfo").and_then(|info| child(info, "eContent"));
                 continue;
             }
             "SignerInfo" => {
@@ -346,12 +346,8 @@ fn templates() -> Vec<Template> {
     let cat = |parts: &[Vec<u8>]| parts.concat();
     let sequence = |parts: &[Vec<u8>]| tlv(0x30, &parts.concat());
     let null = tlv(0x05, &[]);
-    let atv = |attribute: &str, value: &[u8]| {
-        tlv(
-            0x31,
-            &sequence(&[oid(attribute), tlv(0x0c, value)]),
-        )
-    };
+    let atv =
+        |attribute: &str, value: &[u8]| tlv(0x31, &sequence(&[oid(attribute), tlv(0x0c, value)]));
     let extension = |id: &str, critical: bool, value: Vec<u8>| {
         let mut parts = vec![oid(id)];
         if critical {
@@ -375,10 +371,7 @@ fn templates() -> Vec<Template> {
             "AlgorithmIdentifier: ecdsa-with-SHA256",
             sequence(&[oid("1.2.840.10045.4.3.2")]),
         ),
-        (
-            "Name: CN=example",
-            sequence(&[atv("2.5.4.3", b"example")]),
-        ),
+        ("Name: CN=example", sequence(&[atv("2.5.4.3", b"example")])),
         (
             "Name attribute (RDN): O=Example",
             atv("2.5.4.10", b"Example"),
@@ -393,11 +386,7 @@ fn templates() -> Vec<Template> {
         ),
         (
             "Extension: basicConstraints, CA",
-            extension(
-                "2.5.29.19",
-                true,
-                sequence(&[tlv(0x01, &[0xff])]),
-            ),
+            extension("2.5.29.19", true, sequence(&[tlv(0x01, &[0xff])])),
         ),
         (
             "Extension: keyUsage, digitalSignature",
@@ -405,11 +394,7 @@ fn templates() -> Vec<Template> {
         ),
         (
             "Extension: subjectAltName, DNS name",
-            extension(
-                "2.5.29.17",
-                false,
-                sequence(&[tlv(0x82, b"example.com")]),
-            ),
+            extension("2.5.29.17", false, sequence(&[tlv(0x82, b"example.com")])),
         ),
         (
             "Extensions [3] for a certificate",
@@ -417,10 +402,7 @@ fn templates() -> Vec<Template> {
         ),
         (
             "Attribute: extensionRequest",
-            sequence(&[
-                oid("1.2.840.113549.1.9.14"),
-                tlv(0x31, &tlv(0x30, &[])),
-            ]),
+            sequence(&[oid("1.2.840.113549.1.9.14"), tlv(0x31, &tlv(0x30, &[]))]),
         ),
         ("Certificate (required fields)", skeleton("Certificate")),
         (

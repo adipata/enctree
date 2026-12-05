@@ -30,10 +30,7 @@ pub fn define(s: &mut Schema) {
     s.define(
         "CertificationRequest",
         seq([
-            field(
-                "certificationRequestInfo",
-                ref_("CertificationRequestInfo"),
-            ),
+            field("certificationRequestInfo", ref_("CertificationRequestInfo")),
             field("signatureAlgorithm", ref_("AlgorithmIdentifier")),
             field(
                 "signature",
@@ -60,10 +57,7 @@ pub fn define(s: &mut Schema) {
 
     s.define(
         "RSAPublicKey",
-        seq([
-            field("modulus", INTEGER),
-            field("publicExponent", INTEGER),
-        ]),
+        seq([field("modulus", INTEGER), field("publicExponent", INTEGER)]),
     );
     s.define(
         "RSAPrivateKey",
@@ -141,8 +135,7 @@ pub fn define(s: &mut Schema) {
         "RSASSA-PSS-params",
         seq([
             field("hashAlgorithm", explicit(0, ref_("AlgorithmIdentifier"))).default("sha1"),
-            field("maskGenAlgorithm", explicit(1, ref_("AlgorithmIdentifier")))
-                .default("mgf1SHA1"),
+            field("maskGenAlgorithm", explicit(1, ref_("AlgorithmIdentifier"))).default("mgf1SHA1"),
             field("saltLength", explicit(2, INTEGER)).default("20"),
             field("trailerField", explicit(3, INTEGER)).default("1"),
         ]),

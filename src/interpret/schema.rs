@@ -51,7 +51,10 @@ pub enum Ty {
     /// SEQUENCE around it (`ANY DEFINED BY`). Where `by` is itself a
     /// SEQUENCE, its first element is the identifier: an
     /// AlgorithmIdentifier.
-    Open { by: &'static str, table: Table },
+    Open {
+        by: &'static str,
+        table: Table,
+    },
     /// An OCTET STRING whose content is the encoding of a type.
     Octets(Box<Ty>),
     /// A BIT STRING whose content is the encoding of a type.
@@ -546,19 +549,25 @@ impl<'a> Matcher<'a> {
                             alternative.name.to_string(),
                         ));
                     }
-                    self.walk(&alternative.ty, None, id, Some(alternative.name), false, scope);
+                    self.walk(
+                        &alternative.ty,
+                        None,
+                        id,
+                        Some(alternative.name),
+                        false,
+                        scope,
+                    );
                 }
             }
             Ty::Explicit(_, inner) => match node.children.as_slice() {
                 [one] => self.walk(inner, None, *one, field, false, scope),
-                _ => self.problems.push((
-                    id,
-                    "an explicit tag holds exactly one element".to_string(),
-                )),
+                _ => self
+                    .problems
+                    .push((id, "an explicit tag holds exactly one element".to_string())),
             },
             Ty::Implicit(_, inner) => self.walk(inner, None, id, field, true, scope),
             Ty::Open { by, table } => {
-                let chosen = self.oid_in(by, scope).and_then(|oid| table(oid));
+                let chosen = self.oid_in(by, scope).and_then(table);
                 if let Some((name, inner)) = chosen.and_then(|name| self.schema.get(name)) {
                     self.typed.push((id, name));
                     self.name(id, field, Some(name));
@@ -568,7 +577,7 @@ impl<'a> Matcher<'a> {
             Ty::Octets(inner) | Ty::BitsOf(inner) => {
                 let kind = match &**inner {
                     Ty::Ref(name) => self.schema.get(name).map(|(name, _)| name),
-                    Ty::Open { by, table } => self.oid_in(by, scope).and_then(|oid| table(oid)),
+                    Ty::Open { by, table } => self.oid_in(by, scope).and_then(table),
                     _ => None,
                 };
                 if let Some(kind) = kind
@@ -665,9 +674,12 @@ mod tests {
 
     #[test]
     fn encodings() {
-        assert_eq!(oid("1.2.840.113549.1.1.11"), [
-            0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b
-        ]);
+        assert_eq!(
+            oid("1.2.840.113549.1.1.11"),
+            [
+                0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b
+            ]
+        );
         assert_eq!(oid("2.5.4.3"), [0x06, 0x03, 0x55, 0x04, 0x03]);
         assert_eq!(tlv(0x04, &[0; 200])[..3], [0x04, 0x81, 200]);
     }
@@ -686,9 +698,10 @@ mod tests {
         );
         schema.define("U", choice([field("x", OID), field("y", NULL)]));
         let (_, ty) = schema.get("T").unwrap();
-        assert_eq!(schema.skeleton(ty), [
-            0x30, 0x08, 0x02, 0x01, 0x00, 0xa1, 0x00, 0x06, 0x01, 0x00
-        ]);
+        assert_eq!(
+            schema.skeleton(ty),
+            [0x30, 0x08, 0x02, 0x01, 0x00, 0xa1, 0x00, 0x06, 0x01, 0x00]
+        );
         assert!(schema.dangling().is_empty());
     }
 }

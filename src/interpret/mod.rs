@@ -206,8 +206,14 @@ mod tests {
     #[test]
     fn epoch() {
         assert_eq!(epoch_text(0).unwrap(), "1970-01-01 00:00:00 UTC");
-        assert_eq!(epoch_text(1_300_819_380).unwrap(), "2011-03-22 18:43:00 UTC");
-        assert_eq!(epoch_text(1_709_210_096).unwrap(), "2024-02-29 12:34:56 UTC");
+        assert_eq!(
+            epoch_text(1_300_819_380).unwrap(),
+            "2011-03-22 18:43:00 UTC"
+        );
+        assert_eq!(
+            epoch_text(1_709_210_096).unwrap(),
+            "2024-02-29 12:34:56 UTC"
+        );
         assert_eq!(epoch_text(-1), None);
     }
 }

@@ -67,9 +67,15 @@ pub enum Alg {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Key {
-    Rsa { n: Vec<u8>, e: Vec<u8> },
+    Rsa {
+        n: Vec<u8>,
+        e: Vec<u8>,
+    },
     /// The point in uncompressed SEC1 form.
-    Ec { curve: Curve, point: Vec<u8> },
+    Ec {
+        curve: Curve,
+        point: Vec<u8>,
+    },
     Ed25519(Vec<u8>),
     Secret(Vec<u8>),
 }
@@ -263,7 +269,9 @@ impl<'a> Typed<'a> {
         let doc = self.doc;
         let algorithm = self.child(spki, "algorithm")?;
         let oid = oid_of(doc, self.child(algorithm, "algorithm")?)?;
-        let bits = doc.content(self.child(spki, "subjectPublicKey")?).get(1..)?;
+        let bits = doc
+            .content(self.child(spki, "subjectPublicKey")?)
+            .get(1..)?;
         match oid {
             "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => rsa_public_key(bits),
             "1.2.840.10045.2.1" => {
@@ -562,12 +570,14 @@ pub fn keys(doc: &Document, source: &str) -> Vec<Candidate> {
         for &(root, kind) in &layer.interp.active {
             match (layer.format.0, kind) {
                 ("ber", "RSAPublicKey") => {
-                    found.extend(rsa_public_key(span_bytes(layer, root)).map(|key| Candidate {
-                        key,
-                        from: format!("the RSA public key{source}"),
-                        id: None,
-                        subject: None,
-                    }));
+                    found.extend(
+                        rsa_public_key(span_bytes(layer, root)).map(|key| Candidate {
+                            key,
+                            from: format!("the RSA public key{source}"),
+                            id: None,
+                            subject: None,
+                        }),
+                    );
                 }
                 ("ber", _) => {
                     let typed = Typed::new(layer, root, kind);
@@ -620,6 +630,16 @@ pub fn keys(doc: &Document, source: &str) -> Vec<Candidate> {
                 _ => {}
             }
         }
+    });
+    // A key met twice, as the RSA key inside a certificate is, counts
+    // once, under the name it was first met with.
+    let mut seen: Vec<Key> = Vec::new();
+    found.retain(|candidate| {
+        let new = !seen.contains(&candidate.key);
+        if new {
+            seen.push(candidate.key.clone());
+        }
+        new
     });
     found
 }
@@ -837,9 +857,7 @@ fn jws_target(
         ),
         alg: jose_alg(alg),
         message: [protected, b".", payload].concat(),
-        signature: Base64Url
-            .decode(doc.content(signature))
-            .unwrap_or_default(),
+        signature: Base64Url.decode(doc.content(signature)).unwrap_or_default(),
         own,
         issuer: None,
         kid: text("kid").map(|k| k.as_bytes().to_vec()),
@@ -864,9 +882,12 @@ pub fn targets(doc: &Document) -> Vec<Target> {
                             "CertificateList" => {
                                 typed.signed_body(hosts, id, "tbsCertList", "signatureValue")
                             }
-                            "CertificationRequest" => {
-                                typed.signed_body(hosts, id, "certificationRequestInfo", "signature")
-                            }
+                            "CertificationRequest" => typed.signed_body(
+                                hosts,
+                                id,
+                                "certificationRequestInfo",
+                                "signature",
+                            ),
                             "SignedData" => {
                                 data = Some(id);
                                 None

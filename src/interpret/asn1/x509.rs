@@ -270,8 +270,16 @@ pub fn define(s: &mut Schema) {
     s.define(
         "NameConstraints",
         seq([
-            field("permittedSubtrees", implicit(0, seq_of(ref_("GeneralSubtree")))).optional(),
-            field("excludedSubtrees", implicit(1, seq_of(ref_("GeneralSubtree")))).optional(),
+            field(
+                "permittedSubtrees",
+                implicit(0, seq_of(ref_("GeneralSubtree"))),
+            )
+            .optional(),
+            field(
+                "excludedSubtrees",
+                implicit(1, seq_of(ref_("GeneralSubtree"))),
+            )
+            .optional(),
         ]),
     );
     s.define(

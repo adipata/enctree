@@ -533,6 +533,7 @@ pub struct App {
     pub(super) clip: Option<Clip>,
     /// Files given to verify with, by name: their keys are tried along
     /// with those of the open files.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(super) key_files: Vec<(String, Document)>,
 }
 

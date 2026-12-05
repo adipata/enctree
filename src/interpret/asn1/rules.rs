@@ -118,19 +118,23 @@ impl<'a> Check<'a> {
         let version = self.number(tbs, "version").map(|(id, n)| (id, n.clone()));
         if let Some((id, n)) = &version {
             if *n == BigInt::from(0) {
-                self.report(*id, "x509.default", "version is v1, the default: DER leaves it out");
+                self.report(
+                    *id,
+                    "x509.default",
+                    "version is v1, the default: DER leaves it out",
+                );
             } else if *n > BigInt::from(2) {
-                self.report(*id, "x509.version", format!("there is no version {}", n + 1));
+                self.report(
+                    *id,
+                    "x509.version",
+                    format!("there is no version {}", n + 1),
+                );
             }
         }
         let version = version.map_or(BigInt::from(0), |(_, n)| n);
         if let Some(extensions) = self.child(tbs, "extensions") {
             if version != BigInt::from(2) {
-                self.report(
-                    extensions,
-                    "x509.version",
-                    "extensions need version v3",
-                );
+                self.report(extensions, "x509.version", "extensions need version v3");
             }
             if let [list] = self.doc.node(extensions).children.as_slice() {
                 self.extensions(*list);
@@ -140,14 +144,22 @@ impl<'a> Check<'a> {
             if let Some(unique) = self.child(tbs, name)
                 && version == BigInt::from(0)
             {
-                self.report(unique, "x509.version", format!("{name} needs version v2 or v3"));
+                self.report(
+                    unique,
+                    "x509.version",
+                    format!("{name} needs version v2 or v3"),
+                );
             }
         }
         if let Some((id, serial)) = self.number(tbs, "serialNumber") {
             if serial.sign() != Sign::Plus {
                 self.report(id, "x509.serial", "the serial number must be positive");
             } else if self.doc.node(id).span.content_len > 20 {
-                self.report(id, "x509.serial", "the serial number is longer than 20 octets");
+                self.report(
+                    id,
+                    "x509.serial",
+                    "the serial number is longer than 20 octets",
+                );
             }
         }
         if let Some(issuer) = self.child(tbs, "issuer")
@@ -201,15 +213,18 @@ impl<'a> Check<'a> {
             && let Some((id, version)) = self.number(info, "version")
             && *version != BigInt::from(0)
         {
-            self.report(id, "pkcs.version", "the version of a certification request is 0 (v1)");
+            self.report(
+                id,
+                "pkcs.version",
+                "the version of a certification request is 0 (v1)",
+            );
         }
     }
 
     /// The object identifiers of the attributes in a set.
     fn attribute_types(&self, set: NodeId) -> Vec<&'a str> {
         let doc = self.doc;
-        doc
-            .node(set)
+        doc.node(set)
             .children
             .iter()
             .filter_map(|&a| self.oid(*doc.node(a).children.first()?))

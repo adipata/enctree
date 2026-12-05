@@ -358,7 +358,13 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
     }
     if layer.kind_of(id).is_some() {
         let broken = layer.subtree_misread(id);
-        sets.extend(layer.interp.rule_sets.iter().map(|(_, name)| (*name, broken)));
+        sets.extend(
+            layer
+                .interp
+                .rule_sets
+                .iter()
+                .map(|(_, name)| (*name, broken)),
+        );
     }
     if sets.is_empty() {
         verdicts.push(Span::raw("–"));

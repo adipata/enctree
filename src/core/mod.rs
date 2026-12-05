@@ -9,7 +9,7 @@ pub mod render;
 pub use arena::{Arena, NodeId};
 pub use diagnostic::{Diagnostic, Severity};
 pub use document::{
-    BerHeader, CborHeader, Confidence, Document, Embedded, FormatId, Header, Hint, HexLayout,
-    InterpChoice, Interpretation, JsonHeader, JsonKind, Label, LengthForm, Newline, Node, NodePath, Origin, Source, Span, Step, TagClass,
-    TextStyle, Value, Verification, WrapperId,
+    BerHeader, CborHeader, Confidence, Document, Embedded, FormatId, Header, HexLayout, Hint,
+    InterpChoice, Interpretation, JsonHeader, JsonKind, Label, LengthForm, Newline, Node, NodePath,
+    Origin, Source, Span, Step, TagClass, TextStyle, Value, Verification, WrapperId,
 };

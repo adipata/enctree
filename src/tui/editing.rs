@@ -57,10 +57,17 @@ pub(super) enum PickAction {
     /// Open the checklist of a BIT STRING with named bits.
     Bits(TreePath),
     /// Switch one named bit.
-    ToggleBit { at: TreePath, bit: usize },
+    ToggleBit {
+        at: TreePath,
+        bit: usize,
+    },
     /// Give a number one of its named values.
-    NamedValue { at: TreePath, value: i64 },
+    NamedValue {
+        at: TreePath,
+        value: i64,
+    },
     /// Ask for a file with keys to verify with.
+    #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     KeyFile,
 }
 
