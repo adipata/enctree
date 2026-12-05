@@ -49,6 +49,8 @@ impl Registry {
             Box::new(format::json::Json),
             #[cfg(feature = "cbor")]
             Box::new(format::cbor::Cbor),
+            #[cfg(feature = "ttlv")]
+            Box::new(format::ttlv::Ttlv),
             Box::new(format::raw::Raw),
         ];
         Registry {

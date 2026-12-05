@@ -22,6 +22,7 @@ fn corpus() -> Vec<(String, Vec<u8>)> {
             Some("cose") => cfg!(feature = "cbor"),
             Some("json") => cfg!(feature = "json"),
             Some("jws") => cfg!(feature = "jose"),
+            Some("ttlv") => cfg!(feature = "ttlv"),
             _ => true,
         })
         .collect();

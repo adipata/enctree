@@ -155,6 +155,16 @@ pub struct JsonHeader {
     pub member: bool,
 }
 
+/// The head of a KMIP TTLV item. Its length field is always four bytes
+/// and holds the length of the content, so nothing of it is kept here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TtlvHeader {
+    /// Three bytes: `0x42007B`.
+    pub tag: u32,
+    /// The item type: 1 (Structure) to 11 (Date-Time Extended).
+    pub kind: u8,
+}
+
 /// Format-specific header of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Header {
@@ -170,6 +180,7 @@ pub enum Header {
     /// A key and its value in a CBOR map. It has no bytes of its own.
     CborPair,
     Json(JsonHeader),
+    Ttlv(TtlvHeader),
     /// The whole buffer of a `raw` document, which has no structure of its
     /// own.
     Raw,

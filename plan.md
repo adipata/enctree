@@ -61,8 +61,9 @@ src/
     cbor/            decode, encode, deterministic-encoding rules
     json/            span-preserving parser and writer
     jose_compact/    dot-separated base64url segments
+    ttlv/            decode, encode, tag and enumeration tables
   interpret/
-    x509/ pkcs/ cms/ cose/ cwt/ jose/
+    x509/ pkcs/ cms/ cose/ cwt/ jose/ kmip
     schema.rs        declarative schema tables shared by interpreters
   verify/            signature and MAC checks
   tui/               app state, panes, editors, key map, clipboard
@@ -223,11 +224,23 @@ chooses "save as raw".
 - Interpreters: JWS and JWE (compact, flattened and general JSON serialisations), JWK / JWKS, JWT
   claims (with times rendered), `x5c` expanded through the BER decoder.
 
-### 4.5 Later formats
+### 4.5 KMIP TTLV
+
+- Items of tag (three bytes), type (one), length (four) and value, padded with zeros to a multiple
+  of eight bytes. The decoder keeps the padding as the trailer of a node; rule set `ttlv`: lengths
+  that fit the type, zero padding, Booleans of 0 or 1, tags that start with `42` or `54`.
+- Tags, enumeration values and mask bits are named from tables that follow the KMIP specification
+  (1.0 to 2.1). The names show without any interpretation, and the editors take them: a value as
+  `Get`, a mask as `Encrypt | Decrypt`, a tag as `Operation` or `42005C`, optionally with a type.
+- Interpreter: request and response messages (header, batch count, what each batch item needs and
+  how it ended), attributes whose value is read by their name, key blocks, and certificate values
+  and key material in DER expanded through the BER decoder. Rule set `kmip`.
+- Out of scope: the JSON and XML encodings of KMIP, and per-operation payload schemas.
+
+### 4.6 Later formats
 
 | Format | Notes |
 |---|---|
-| KMIP TTLV | Fixed tag/type/length/value layout; tag and enumeration name tables do most of the work. |
 | OpenSSH keys | Public key lines, `openssh-key-v1` private keys, certificates. |
 | OpenPGP | Packets and ASCII armor (armor is another wrapper, with CRC24). |
 | MessagePack | Close to CBOR in shape; reuses most of the value editors. |

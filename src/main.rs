@@ -9,7 +9,7 @@ use enctree::registry::Registry;
 use enctree::tui::{self, App};
 
 /// Inspect and edit encoded cryptographic structures (ASN.1 BER/DER, PEM, CBOR and COSE, JSON
-/// and JOSE) in the terminal.
+/// and JOSE, KMIP TTLV) in the terminal.
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
