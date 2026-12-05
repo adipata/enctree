@@ -5,14 +5,17 @@
 //! a later milestone.
 
 mod decode;
+mod encode;
 mod value;
 
 pub use decode::decode;
+pub use encode::{encode, write_header};
 
 use crate::core::{
-    BerHeader, Confidence, Document, FormatId, Header, LengthForm, Node, Severity, TagClass,
+    BerHeader, Confidence, Document, FormatId, Header, LengthForm, NodeId, Severity, TagClass,
+    Value,
 };
-use crate::format::{DecodeOpts, Format};
+use crate::format::{ContentOverrides, DecodeOpts, EmbedSite, Format};
 
 pub const ID: FormatId = FormatId("ber");
 
@@ -55,15 +58,45 @@ impl Format for Ber {
         decode(bytes, opts)
     }
 
-    fn type_name(&self, node: &Node) -> String {
-        match &node.header {
+    fn encode(&self, doc: &Document, overrides: &ContentOverrides, fresh: bool, out: &mut Vec<u8>) {
+        encode(doc, overrides, fresh, out);
+    }
+
+    /// Primitive OCTET STRINGs and BIT STRINGs may hold another encoding.
+    /// A BIT STRING qualifies only with no unused bits, and content that
+    /// starts with a zero octet is never a nested encoding.
+    fn embed_sites(&self, doc: &Document) -> Vec<EmbedSite> {
+        doc.nodes
+            .iter()
+            .filter(|(id, node)| {
+                let Header::Ber(h) = node.header else {
+                    return false;
+                };
+                let carrier = h.class == TagClass::Universal
+                    && !h.constructed
+                    && matches!(
+                        (h.number, &node.value),
+                        (4, Value::Bytes) | (3, Value::BitString { unused_bits: 0 })
+                    );
+                let payload = doc.content(*id).get(node.payload_skip()..).unwrap_or(&[]);
+                carrier && payload.len() >= 2 && payload[0] != 0
+            })
+            .map(|(node, _)| EmbedSite {
+                node,
+                wrapper: None,
+            })
+            .collect()
+    }
+
+    fn type_name(&self, doc: &Document, id: NodeId) -> String {
+        match &doc.node(id).header {
             Header::Ber(h) => type_name(h),
-            Header::None => "(undecoded)".to_string(),
+            _ => "(undecoded)".to_string(),
         }
     }
 
-    fn header_details(&self, node: &Node) -> Vec<(&'static str, String)> {
-        let Header::Ber(h) = &node.header else {
+    fn header_details(&self, doc: &Document, id: NodeId) -> Vec<(&'static str, String)> {
+        let Header::Ber(h) = &doc.node(id).header else {
             return Vec::new();
         };
         let class = match h.class {

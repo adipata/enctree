@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 
@@ -120,6 +121,14 @@ pub enum Header {
     /// No header could be read (error nodes).
     None,
     Ber(BerHeader),
+    /// A PEM block: the header is the `-----BEGIN ...-----` line (and any
+    /// encapsulated header lines), the trailer the `-----END ...-----` line.
+    PemBlock,
+    /// Free text, such as the lines between PEM blocks.
+    Text,
+    /// The whole buffer of a `raw` document, which has no structure of its
+    /// own.
+    Raw,
 }
 
 /// Decoded value of a node. Byte-like values are not copied: their bytes are
@@ -141,8 +150,114 @@ pub enum Value {
     /// The time as written, e.g. `260101120000Z`.
     Time(String),
     Null,
+    /// The content is text that carries bytes in an encoding such as Base64
+    /// or hex.
+    Wrapped,
     /// The content could not be decoded as its type; shown as raw bytes.
     Invalid,
+}
+
+/// Line ending of encoded text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Newline {
+    #[default]
+    Lf,
+    CrLf,
+}
+
+impl Newline {
+    pub fn as_bytes(self) -> &'static [u8] {
+        match self {
+            Newline::Lf => b"\n",
+            Newline::CrLf => b"\r\n",
+        }
+    }
+}
+
+/// How encoded text was laid out, kept so that re-encoding after a change
+/// gives text of the same shape. Not every wrapper uses every field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextStyle {
+    /// Characters (Base64) or bytes (hex) per line; 0 for a single line.
+    pub line_width: usize,
+    pub newline: Newline,
+    /// Whether the text ends with a line ending.
+    pub final_newline: bool,
+    /// Base64: `=` padding is written.
+    pub padding: bool,
+    /// Hex: upper-case digits.
+    pub uppercase: bool,
+    /// Hex: character between bytes.
+    pub separator: Option<u8>,
+}
+
+/// One step from a host node's content to the bytes of the document nested
+/// in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Step {
+    pub wrapper: WrapperId,
+    pub style: TextStyle,
+}
+
+/// Who decided that a node's content holds a nested document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The host's format says so: a PEM block, or a file of hex text.
+    Wrapper,
+    /// A heuristic: the content happens to parse cleanly.
+    Suggested,
+    /// An interpreter (later milestone).
+    Interpreter,
+    /// The user chose "decode as".
+    User,
+}
+
+impl Origin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Origin::Wrapper => "from the wrapper",
+            Origin::Suggested => "suggested",
+            Origin::Interpreter => "from the interpretation",
+            Origin::User => "chosen",
+        }
+    }
+}
+
+/// A document decoded from a node's content. Offsets in it refer to its own
+/// buffer, not to the host's.
+#[derive(Debug, Clone)]
+pub struct Embedded {
+    /// Bytes at the start of the host's content that are not part of the
+    /// nested document (the unused-bits octet of a BIT STRING).
+    pub skip: usize,
+    /// Applied in order to the host content to obtain `doc.buffer`. Empty
+    /// when the content holds the nested bytes directly.
+    pub steps: Vec<Step>,
+    pub doc: Box<Document>,
+    pub origin: Origin,
+}
+
+/// Address of a node in a document or in one of the documents nested in it:
+/// the host nodes passed through, outermost first, then the node.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct NodePath {
+    pub hosts: Arc<[NodeId]>,
+    pub id: NodeId,
+}
+
+impl NodePath {
+    /// A node of the outermost document.
+    pub fn top(id: NodeId) -> Self {
+        NodePath {
+            hosts: Arc::from([]),
+            id,
+        }
+    }
+
+    /// Number of layers above the node.
+    pub fn depth(&self) -> usize {
+        self.hosts.len()
+    }
 }
 
 /// Name and description given to a node by an interpreter (later milestone).
@@ -160,6 +275,8 @@ pub struct Node {
     pub header: Header,
     pub value: Value,
     pub label: Option<Label>,
+    /// Nested document decoded from this node's content.
+    pub embedded: Option<Embedded>,
     pub diagnostics: Vec<Diagnostic>,
     pub modified: bool,
 }
@@ -173,6 +290,7 @@ impl Node {
             header,
             value,
             label: None,
+            embedded: None,
             diagnostics: Vec::new(),
             modified: false,
         }
@@ -181,15 +299,22 @@ impl Node {
     pub fn max_severity(&self) -> Option<Severity> {
         self.diagnostics.iter().map(|d| d.severity).max()
     }
+
+    /// Content bytes in front of what a nested document would cover: the
+    /// unused-bits octet of a BIT STRING.
+    pub fn payload_skip(&self) -> usize {
+        match self.value {
+            Value::BitString { .. } => 1,
+            _ => 0,
+        }
+    }
 }
 
 /// One decoded layer: a byte buffer and the tree decoded from it.
 #[derive(Debug, Clone)]
 pub struct Document {
+    /// Set on the outermost document only.
     pub source: Source,
-    /// Wrapper removed from the source bytes to obtain `buffer`, if any.
-    /// (M2 replaces this with embedded documents.)
-    pub wrapper: Option<WrapperId>,
     /// Bytes of this layer; all spans refer to it.
     pub buffer: Vec<u8>,
     pub format: FormatId,
@@ -207,7 +332,6 @@ impl Document {
     pub fn new(format: FormatId, buffer: Vec<u8>) -> Self {
         Document {
             source: Source::default(),
-            wrapper: None,
             buffer,
             format,
             roots: Vec::new(),
@@ -218,10 +342,18 @@ impl Document {
         }
     }
 
-    /// Recomputes derived data. Decoders call this once the tree is complete.
+    /// Recomputes derived data. Decoders call this once the tree is
+    /// complete, and it is called again when a nested document is attached
+    /// or removed. Nested documents must be finished first.
     pub fn finish(&mut self) {
-        let mut severity: Vec<Option<Severity>> =
-            self.nodes.iter().map(|(_, n)| n.max_severity()).collect();
+        let mut severity: Vec<Option<Severity>> = self
+            .nodes
+            .iter()
+            .map(|(_, n)| {
+                let nested = n.embedded.as_ref().and_then(|e| e.doc.max_severity());
+                n.max_severity().max(nested)
+            })
+            .collect();
         // Children are allocated after their parents, so one reverse pass
         // carries every severity up to the roots.
         for id in self.nodes.ids().rev() {
@@ -251,7 +383,16 @@ impl Document {
         self.subtree_severity.get(id.index()).copied().flatten()
     }
 
-    /// Number of diagnostics of the given severity in the whole document.
+    /// Highest severity anywhere in the document, nested documents
+    /// included. Valid after `finish`.
+    pub fn max_severity(&self) -> Option<Severity> {
+        let in_roots = self.roots.iter().map(|&r| self.subtree_severity(r)).max();
+        let own = self.diagnostics.iter().map(|d| d.severity).max();
+        in_roots.flatten().max(own)
+    }
+
+    /// Number of diagnostics of the given severity in the whole document,
+    /// nested documents included.
     pub fn count(&self, severity: Severity) -> usize {
         let in_nodes: usize = self
             .nodes
@@ -261,6 +402,7 @@ impl Document {
                     .iter()
                     .filter(|d| d.severity == severity)
                     .count()
+                    + n.embedded.as_ref().map_or(0, |e| e.doc.count(severity))
             })
             .sum();
         in_nodes
@@ -291,5 +433,149 @@ impl Document {
     /// Ancestors of a node, nearest first.
     pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.nodes[id].parent, move |&p| self.nodes[p].parent)
+    }
+
+    /// Calls `finish` on the layer reached through `hosts` and then on every
+    /// layer above it, after a nested document changed.
+    pub fn refinish(&mut self, hosts: &[NodeId]) {
+        if let Some((&first, rest)) = hosts.split_first()
+            && let Some(node) = self.nodes.items_mut().get_mut(first.index())
+            && let Some(embedded) = &mut node.embedded
+        {
+            embedded.doc.refinish(rest);
+        }
+        self.finish();
+    }
+
+    /// Whether this document or one nested in it has unsaved changes.
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+            || self
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.embedded.as_ref())
+                .any(|e| e.doc.is_dirty())
+    }
+
+    /// Number of nodes, nested documents included.
+    pub fn total_nodes(&self) -> usize {
+        let nested: usize = self
+            .nodes
+            .iter()
+            .filter_map(|(_, n)| n.embedded.as_ref())
+            .map(|e| e.doc.total_nodes())
+            .sum();
+        self.nodes.len() + nested
+    }
+
+    /// The document reached by descending through the given host nodes.
+    pub fn layer(&self, hosts: &[NodeId]) -> Option<&Document> {
+        let mut doc = self;
+        for &host in hosts {
+            doc = &doc.nodes.get(host)?.embedded.as_ref()?.doc;
+        }
+        Some(doc)
+    }
+
+    pub fn layer_mut(&mut self, hosts: &[NodeId]) -> Option<&mut Document> {
+        let mut doc = self;
+        for &host in hosts {
+            if host.index() >= doc.nodes.len() {
+                return None;
+            }
+            doc = &mut doc.nodes[host].embedded.as_mut()?.doc;
+        }
+        Some(doc)
+    }
+
+    /// The layer a path points into, and the node there.
+    pub fn resolve(&self, path: &NodePath) -> Option<(&Document, &Node)> {
+        let layer = self.layer(&path.hosts)?;
+        Some((layer, layer.nodes.get(path.id)?))
+    }
+
+    /// Paths of the outermost roots.
+    pub fn root_paths(&self) -> Vec<NodePath> {
+        let hosts: Arc<[NodeId]> = Arc::from([]);
+        self.roots
+            .iter()
+            .map(|&id| NodePath {
+                hosts: hosts.clone(),
+                id,
+            })
+            .collect()
+    }
+
+    /// What the tree shows under a node: its children, or the roots of the
+    /// document nested in it.
+    pub fn children_of(&self, path: &NodePath) -> Vec<NodePath> {
+        let Some((_, node)) = self.resolve(path) else {
+            return Vec::new();
+        };
+        if !node.children.is_empty() {
+            return node
+                .children
+                .iter()
+                .map(|&id| NodePath {
+                    hosts: path.hosts.clone(),
+                    id,
+                })
+                .collect();
+        }
+        let Some(embedded) = &node.embedded else {
+            return Vec::new();
+        };
+        let hosts: Arc<[NodeId]> = path.hosts.iter().copied().chain([path.id]).collect();
+        embedded
+            .doc
+            .roots
+            .iter()
+            .map(|&id| NodePath {
+                hosts: hosts.clone(),
+                id,
+            })
+            .collect()
+    }
+
+    pub fn has_children(&self, path: &NodePath) -> bool {
+        self.resolve(path).is_some_and(|(_, node)| {
+            !node.children.is_empty()
+                || node
+                    .embedded
+                    .as_ref()
+                    .is_some_and(|e| !e.doc.roots.is_empty())
+        })
+    }
+
+    /// The node shown above this one in the tree: its parent, or the host
+    /// of the layer it is a root of.
+    pub fn parent_of(&self, path: &NodePath) -> Option<NodePath> {
+        let (_, node) = self.resolve(path)?;
+        if let Some(parent) = node.parent {
+            return Some(NodePath {
+                hosts: path.hosts.clone(),
+                id: parent,
+            });
+        }
+        let (&host, above) = path.hosts.split_last()?;
+        Some(NodePath {
+            hosts: Arc::from(above),
+            id: host,
+        })
+    }
+
+    /// Visits every node in tree order, nested documents included.
+    pub fn walk(&self, mut visit: impl FnMut(&NodePath, &Document, &Node)) {
+        let mut stack = self.root_paths();
+        stack.reverse();
+        while let Some(path) = stack.pop() {
+            let Some((layer, node)) = self.resolve(&path) else {
+                continue;
+            };
+            visit(&path, layer, node);
+            let mut children = self.children_of(&path);
+            children.reverse();
+            stack.append(&mut children);
+        }
     }
 }

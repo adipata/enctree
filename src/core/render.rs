@@ -53,19 +53,28 @@ pub fn pretty_time(text: &str) -> Option<String> {
     ))
 }
 
+/// The first non-empty line of `text`, cut to `max` characters.
+fn first_line(text: &str, max: usize) -> &str {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    match line.char_indices().nth(max) {
+        Some((end, _)) => &line[..end],
+        None => line,
+    }
+}
+
 impl Document {
     /// One-line rendering of a node's value for the tree. Empty for
     /// containers and NULL.
     pub fn value_summary(&self, id: NodeId) -> String {
         let content = self.content(id);
         match &self.node(id).value {
-            Value::Container | Value::Null => String::new(),
+            Value::Container | Value::Null | Value::Wrapped => String::new(),
             Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
             Value::Int(n) if n.bits() <= 64 => n.to_string(),
             Value::Int(_) => format!("0x{}", hex_preview(content, 12)),
             Value::Bytes | Value::Invalid => hex_preview(content, 16),
             Value::BitString { .. } => hex_preview(content.get(1..).unwrap_or(&[]), 16),
-            Value::Text(s) => printable(s),
+            Value::Text(s) => printable(first_line(s, 80)),
             Value::Oid(s) => s.clone(),
             Value::Time(s) => pretty_time(s).unwrap_or_else(|| printable(s)),
         }
@@ -92,6 +101,14 @@ impl Document {
                 )]
             }
             Value::Null => Vec::new(),
+            Value::Wrapped => {
+                let shown = &content[..content.len().min(MAX_BYTES)];
+                let mut text = printable(String::from_utf8_lossy(shown).trim_end());
+                if content.len() > MAX_BYTES {
+                    text.push('…');
+                }
+                vec![("text", text)]
+            }
             Value::Bool(b) => vec![(
                 "value",
                 format!(

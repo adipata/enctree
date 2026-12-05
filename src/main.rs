@@ -8,11 +8,11 @@ use enctree::format::DecodeOpts;
 use enctree::registry::Registry;
 use enctree::tui::{self, App};
 
-/// Inspect encoded cryptographic structures (ASN.1 BER/DER) in the terminal.
+/// Inspect encoded cryptographic structures (ASN.1 BER/DER, PEM) in the terminal.
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
-    /// Files to open, each in its own tab. Binary or hex text.
+    /// Files to open, each in its own tab: binary, PEM, Base64 or hex text.
     #[arg(required = true)]
     files: Vec<PathBuf>,
 }

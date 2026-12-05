@@ -1,5 +1,6 @@
 //! BER decoder: a real certificate, hand-made edge cases, and properties
 //! that must hold on any input.
+#![cfg(feature = "ber")]
 
 use enctree::core::{Document, Header, LengthForm, NodeId, Severity, TagClass, Value};
 use enctree::format::ber::{self, Ber};
@@ -13,7 +14,7 @@ fn decode(bytes: &[u8]) -> Document {
 }
 
 fn name(doc: &Document, id: NodeId) -> String {
-    Ber.type_name(doc.node(id))
+    Ber.type_name(doc, id)
 }
 
 fn child(doc: &Document, id: NodeId, path: &[usize]) -> NodeId {
@@ -318,5 +319,96 @@ proptest! {
             doc.value_summary(id);
             doc.value_details(id);
         }
+    }
+}
+
+#[test]
+fn headers_are_written_in_their_recorded_form() {
+    use enctree::core::{BerHeader, LengthForm, TagClass};
+    use enctree::format::ber::write_header;
+    let header = |class, constructed, number, length_form| BerHeader {
+        class,
+        constructed,
+        number,
+        length_form,
+    };
+    let write = |h: BerHeader, len: usize| {
+        let mut out = Vec::new();
+        write_header(&h, len, &mut out);
+        out
+    };
+    use LengthForm::*;
+    use TagClass::*;
+    assert_eq!(write(header(Universal, true, 16, Short), 3), [0x30, 0x03]);
+    assert_eq!(write(header(Universal, false, 4, Short), 127), [0x04, 0x7f]);
+    // A short form that no longer fits becomes the shortest long form.
+    assert_eq!(
+        write(header(Universal, false, 4, Short), 128),
+        [0x04, 0x81, 0x80]
+    );
+    assert_eq!(
+        write(header(Universal, false, 4, Short), 256),
+        [0x04, 0x82, 0x01, 0x00]
+    );
+    // A long form is kept, leading zero octets included.
+    assert_eq!(
+        write(header(Universal, false, 4, Long(1)), 5),
+        [0x04, 0x81, 0x05]
+    );
+    assert_eq!(
+        write(header(Universal, false, 4, Long(3)), 5),
+        [0x04, 0x83, 0x00, 0x00, 0x05]
+    );
+    assert_eq!(
+        write(header(Universal, false, 4, Long(1)), 300),
+        [0x04, 0x82, 0x01, 0x2c]
+    );
+    assert_eq!(
+        write(header(Universal, false, 4, Long(10)), 1),
+        [0x04, 0x8a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    );
+    // Indefinite stays indefinite on constructed encodings only.
+    assert_eq!(
+        write(header(Universal, true, 16, Indefinite), 999),
+        [0x30, 0x80]
+    );
+    assert_eq!(
+        write(header(Universal, false, 4, Indefinite), 2),
+        [0x04, 0x02]
+    );
+    // Classes and high tag numbers.
+    assert_eq!(
+        write(header(ContextSpecific, true, 0, Short), 0),
+        [0xa0, 0x00]
+    );
+    assert_eq!(
+        write(header(Application, false, 30, Short), 0),
+        [0x5e, 0x00]
+    );
+    assert_eq!(
+        write(header(Private, false, 31, Short), 0),
+        [0xdf, 0x1f, 0x00]
+    );
+    assert_eq!(
+        write(header(ContextSpecific, false, 300, Short), 0),
+        [0x9f, 0x82, 0x2c, 0x00]
+    );
+    assert_eq!(
+        write(header(Universal, false, u64::MAX, Short), 0),
+        [
+            0x1f, 0x81, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x00
+        ]
+    );
+
+    // What is written reads back as the same header.
+    for (h, len) in [
+        (header(Private, true, 12345678, Long(4)), 70000),
+        (header(Application, false, 31, Short), 5),
+        (header(Universal, true, 17, Indefinite), 0),
+    ] {
+        let mut bytes = write(h, len);
+        bytes.resize(bytes.len() + len + 2, 0);
+        let doc = decode(&bytes);
+        assert_eq!(doc.node(doc.roots[0]).header, enctree::core::Header::Ber(h));
     }
 }

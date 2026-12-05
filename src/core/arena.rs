@@ -40,6 +40,10 @@ impl<T> Arena<T> {
         self.items.get(id.index())
     }
 
+    pub(crate) fn items_mut(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }

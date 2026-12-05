@@ -7,7 +7,7 @@ use std::io;
 
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
-pub use app::{App, DocView, Focus};
+pub use app::{App, DocView, Focus, Mode, Picker};
 
 /// Runs the interface until the user quits. The terminal is restored on
 /// return and on panic.
