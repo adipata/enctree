@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["ber", "pem", "cbor", "json", "jose", "clipboard"]
+default = ["ber", "pem", "cbor", "json", "jose", "clipboard", "verify"]
 # Formats compiled into the binary. `raw` and the text wrappers are always
 # present.
 ber = []
@@ -16,6 +16,21 @@ jose = ["json"]
 # Copy and paste through the system clipboard. Without it, copies stay
 # inside the program.
 clipboard = ["dep:arboard"]
+# Checking signatures and MACs (`V`). Without it the structures are still
+# interpreted, and `V` says that this build cannot verify.
+verify = [
+    "ber",
+    "cbor",
+    "json",
+    "jose",
+    "dep:rsa",
+    "dep:p256",
+    "dep:p384",
+    "dep:ed25519-dalek",
+    "dep:sha1",
+    "dep:sha2",
+    "dep:hmac",
+]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -25,6 +40,13 @@ clap = { version = "4.6.10", features = ["derive"] }
 num-bigint = "0.5.1"
 ratatui = "0.30.2"
 thiserror = "2.0.21"
+rsa = { version = "0.9", optional = true, default-features = false, features = ["std"] }
+p256 = { version = "0.13", optional = true, default-features = false, features = ["std", "ecdsa"] }
+p384 = { version = "0.13", optional = true, default-features = false, features = ["std", "ecdsa"] }
+ed25519-dalek = { version = "2", optional = true, default-features = false, features = ["std"] }
+sha1 = { version = "0.10", optional = true, features = ["oid"] }
+sha2 = { version = "0.10", optional = true, features = ["oid"] }
+hmac = { version = "0.12", optional = true }
 
 [dev-dependencies]
 proptest = "1.12.0"

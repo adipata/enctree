@@ -54,7 +54,7 @@ struct Screen {
 
 impl Screen {
     fn with(docs: impl FnOnce(&Registry) -> Vec<Document>) -> Self {
-        let registry = Registry::builtin();
+        let registry = Registry::generic();
         let docs = docs(&registry);
         let mut screen = Screen {
             app: App::new(registry, docs),
@@ -375,7 +375,7 @@ fn a_certificate_shaped_structure_is_built_and_saved_as_pem() {
     assert!(text.ends_with("-----END CERTIFICATE-----\n"));
     assert!(text.lines().all(|l| l.len() <= 64));
 
-    let registry = Registry::builtin();
+    let registry = Registry::generic();
     let doc = open(&registry, &written);
     assert_eq!(doc.count(Severity::Error), 0);
     assert_eq!(doc.count(Severity::Warning), 0);

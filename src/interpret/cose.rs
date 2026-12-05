@@ -272,7 +272,9 @@ pub fn protected_map(doc: &Document, protected: NodeId) -> Option<Document> {
         ..DecodeOpts::default()
     };
     let inner = cbor::decode(content, &opts);
-    matches!(inner.roots.as_slice(), [root] if is_major(&inner, *root, 5)).then_some(inner)
+    let clean = inner.count(crate::core::Severity::Error) == 0;
+    (clean && matches!(inner.roots.as_slice(), [root] if is_major(&inner, *root, 5)))
+        .then_some(inner)
 }
 
 /// A header parameter with an integer value, from the protected bucket
@@ -358,8 +360,10 @@ fn looks_like_claims(doc: &Document, map: NodeId) -> bool {
             .all(|&(_, key, value)| int(doc, key).is_none_or(|k| fits(k, value)))
 }
 
+/// A map with a key type and the first parameter every key type has.
 fn looks_like_key(doc: &Document, id: NodeId) -> bool {
-    get(doc, id, 1).is_some_and(|kty| matches!(cbor_header(doc, kty).map(|h| h.major), Some(0 | 3)))
+    get(doc, id, 1).is_some_and(|kty| matches!(int(doc, kty), Some(1..=6)))
+        && get(doc, id, -1).is_some()
         && !looks_like_claims(doc, id)
 }
 

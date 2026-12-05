@@ -531,6 +531,9 @@ pub struct App {
     pub clipboard: Box<dyn Clipboard>,
     /// The last node copied, with its format.
     pub(super) clip: Option<Clip>,
+    /// Files given to verify with, by name: their keys are tried along
+    /// with those of the open files.
+    pub(super) key_files: Vec<(String, Document)>,
 }
 
 fn confidence_note(confidence: Confidence) -> &'static str {
@@ -567,6 +570,7 @@ impl App {
             quit: false,
             clipboard: Box::new(MemoryClipboard::default()),
             clip: None,
+            key_files: Vec::new(),
         }
     }
 
@@ -794,7 +798,7 @@ impl App {
     /// `f`: the readings of the whole file.
     pub(super) fn open_file_picker(&mut self) {
         let Some(view) = self.view() else { return };
-        let items = self
+        let mut items: Vec<PickItem> = self
             .registry
             .readings(&view.doc.source.bytes)
             .into_iter()
@@ -804,6 +808,8 @@ impl App {
                 action: PickAction::Reopen(candidate),
             })
             .collect();
+        // Then what the layer under the cursor is interpreted as.
+        items.extend(self.interpretation_items());
         self.mode = Mode::Picker(Picker {
             title: "Read file as".to_string(),
             items,

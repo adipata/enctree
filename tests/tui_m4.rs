@@ -200,8 +200,8 @@ fn a_cose_message_opens_part_by_part() {
     s.key_mod(KeyCode::Right, KeyModifiers::SHIFT);
     let text = s.text();
     assert!(text.contains("→ BER"), "{text}");
-    s.find("commonName");
-    assert!(s.selected_line().contains("2.5.4.3  commonName"));
+    s.find("2.5.4.3");
+    assert!(s.selected_line().contains("type  OBJECT IDENTIFIER  2.5.4.3"));
 
     s.char('v');
     assert!(s.status().contains("no problems found"), "{}", s.status());
@@ -216,11 +216,11 @@ fn a_compact_jws_shows_its_segments() {
             "▾ header  segment  → JSON",
             "▾ object (2)",
             "• typ  string  JWT",
-            "• alg  string  HS256",
+            "• alg  string  HS256  HMAC using SHA-256",
             "▾ payload  segment  → JSON",
             "▾ object (3)",
             "• iss  string  joe",
-            "• exp  number  1300819380",
+            "• exp  number  1300819380  2011-03-22 18:43:00 UTC",
             "• http://example.com/is_root  boolean  TRUE",
             "• signature  segment",
         ]
@@ -231,7 +231,11 @@ fn a_compact_jws_shows_its_segments() {
     s.find("HS256");
     s.key(KeyCode::Enter);
     s.enter("none");
-    assert_eq!(s.selected_line(), "• alg  string  none *");
+    // The interpretation names the algorithm and warns about it.
+    assert_eq!(
+        s.selected_line(),
+        "• alg  string  none  no digital signature or MAC * !"
+    );
     let text = String::from_utf8(s.doc().buffer.clone()).unwrap();
     assert!(
         text.starts_with("eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJub25lIn0."),
@@ -295,15 +299,16 @@ fn object_identifiers_go_by_name() {
     s.key(KeyCode::Enter);
     assert!(
         s.selected_line()
-            .starts_with("• OBJECT IDENTIFIER  1.2.840.113549.1.1.11  sha256WithR"),
+            .starts_with("• algorithm  OBJECT IDENTIFIER  1.2.840.113549.1.1.11"),
         "{}",
         s.selected_line()
     );
     assert!(s.text().contains("sha256WithRSAEncryption"));
 
     // The names are searched as well as the numbers.
+    // The first hit is the extension, which is shown by that name.
     s.find("basicConstraints");
-    assert!(s.selected_line().contains("2.5.29.19"));
+    assert!(s.selected_line().starts_with("▸ Extension  SEQUENCE (3)  basicConstraints"));
 }
 
 #[test]
@@ -363,7 +368,14 @@ fn cbor_and_json_are_built_from_nothing() {
     assert_eq!(picker(&s), ["text", "tag", "JSON text", "raw encoding"]);
     s.pick("tag");
     s.enter("alg");
-    assert_eq!(s.tree(), ["▾ object (1) *", "• alg  string  ES256 *"]);
+    // The object now reads as a JOSE header: the algorithm is named.
+    assert_eq!(
+        s.tree(),
+        [
+            "▾ object (1) *",
+            "• alg  string  ES256  ECDSA using P-256 and SHA-256 *"
+        ]
+    );
     assert_eq!(
         String::from_utf8_lossy(&s.doc().buffer),
         "{\"alg\": \"ES256\"}"

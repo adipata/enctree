@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{App, DocView, Mode, PickItem, Picker};
-use crate::core::{Document, FormatId, NodePath, Origin, Severity, Source, Value};
+use crate::core::{
+    Document, FormatId, InterpChoice, NodeId, NodePath, Origin, Severity, Source, Value,
+};
 use crate::edit::{self, Applied, EditOp, Editor, TreePath};
 use crate::format::{Edit, EditorKind, hex_text, parse_hex};
 use crate::registry::Candidate;
@@ -50,6 +52,16 @@ pub(super) enum PickAction {
         bytes: Vec<u8>,
     },
     Write(PathBuf, Vec<u8>),
+    /// Read the layer reached through these hosts as something else.
+    Interpret(std::sync::Arc<[NodeId]>, InterpChoice),
+    /// Open the checklist of a BIT STRING with named bits.
+    Bits(TreePath),
+    /// Switch one named bit.
+    ToggleBit { at: TreePath, bit: usize },
+    /// Give a number one of its named values.
+    NamedValue { at: TreePath, value: i64 },
+    /// Ask for a file with keys to verify with.
+    KeyFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,9 +96,10 @@ pub(super) struct Clip {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Purpose {
+pub(super) enum Purpose {
     Edit { at: TreePath, kind: EditorKind },
     Open,
+    KeyFile,
     SaveAs,
     PemLabel { path: PathBuf },
     Load,
@@ -109,7 +122,7 @@ pub struct Input {
 }
 
 impl Input {
-    fn new(
+    pub(super) fn new(
         title: impl Into<String>,
         hint: impl Into<String>,
         text: String,
@@ -289,7 +302,7 @@ fn child(parent: &[usize], index: usize) -> TreePath {
 
 /// The operation that carries out what an editor produced for the node at
 /// `at`.
-fn op_for(edit: Edit, at: &[usize]) -> Option<EditOp> {
+pub(super) fn op_for(edit: Edit, at: &[usize]) -> Option<EditOp> {
     let (index, parent) = at.split_last()?;
     Some(match edit {
         Edit::Content(content) => EditOp::SetValue {
@@ -353,7 +366,7 @@ fn pem_label(doc: &Document) -> Option<String> {
 impl App {
     /// Applies an operation to the active document and records it for
     /// undo. Returns whether it applied; the reason it did not is shown.
-    fn run_edit(&mut self, op: EditOp) -> bool {
+    pub(super) fn run_edit(&mut self, op: EditOp) -> bool {
         self.edit_with(in_place_target(&op), |editor, view| {
             let applied = editor.apply(&mut view.doc, &op)?;
             view.history.record(applied.inverse.clone());
@@ -483,6 +496,7 @@ impl App {
             KeyCode::Char('c') => self.canonicalise(),
             KeyCode::Char('C') => self.toggle_canonical(),
             KeyCode::Char('v') => self.problems(),
+            KeyCode::Char('V') => self.verify(),
             _ => return false,
         }
         true
@@ -587,6 +601,10 @@ impl App {
         let Some((at, node)) = self.selection() else {
             return;
         };
+        // Bits with names are switched from a checklist.
+        if self.bit_picker(&at, 0) {
+            return;
+        }
         let Some(view) = self.view() else { return };
         let Some((layer, found)) = view.doc.resolve(&node) else {
             return;
@@ -649,16 +667,15 @@ impl App {
             kinds.push(EditorKind::Notation);
         }
         kinds.push(EditorKind::Raw);
-        let items = kinds
-            .into_iter()
-            .map(|kind| {
-                let label = match kind {
-                    EditorKind::Notation => format.notation().unwrap_or(kind.label()),
-                    _ => kind.label(),
-                };
-                PickItem::new(label, PickAction::Editor(at.clone(), kind))
-            })
-            .collect();
+        // What the interpretation has names for comes first.
+        let mut items = self.named_value_items(&at, &node);
+        items.extend(kinds.into_iter().map(|kind| {
+            let label = match kind {
+                EditorKind::Notation => format.notation().unwrap_or(kind.label()),
+                _ => kind.label(),
+            };
+            PickItem::new(label, PickAction::Editor(at.clone(), kind))
+        }));
         self.mode = Mode::Picker(Picker {
             title: format!("Edit {} as", format.type_name(layer, node.id)),
             items,
@@ -760,22 +777,36 @@ impl App {
             ));
             return;
         }
-        let templates = format.templates(layer, holder);
+        let templates = self.registry.templates(layer, holder);
         if templates.is_empty() {
             self.message = Some(format!("nothing can be created in {} here", format.name()));
             return;
         }
-        let items = templates
-            .into_iter()
-            .map(|t| {
+        // The fields the schema still allows here go first, each to its
+        // place.
+        let mut items: Vec<PickItem> = Vec::new();
+        if key == 'a'
+            && let Some(holder) = holder
+        {
+            let reading = self.registry.read(layer);
+            let missing = reading.notes.missing.into_iter();
+            items.extend(missing.filter(|m| m.parent == holder).map(|m| {
                 let action = PickAction::Template {
                     parent: parent.clone(),
-                    index,
-                    bytes: t.bytes,
+                    index: m.index,
+                    bytes: m.bytes,
                 };
-                PickItem::new(t.name, action)
-            })
-            .collect();
+                PickItem::new(format!("field: {}", m.name), action)
+            }));
+        }
+        items.extend(templates.into_iter().map(|t| {
+            let action = PickAction::Template {
+                parent: parent.clone(),
+                index,
+                bytes: t.bytes,
+            };
+            PickItem::new(t.name, action)
+        }));
         let title = match (selected.is_some(), holder) {
             (true, Some(holder)) if key == 'a' => {
                 format!("{title} {}", format.type_name(layer, holder))
@@ -1410,6 +1441,13 @@ impl App {
             } => {
                 self.insert_nodes(parent, index, format, bytes);
             }
+            PickAction::Interpret(hosts, choice) => self.interpret(&hosts, choice),
+            PickAction::Bits(at) => {
+                self.bit_picker(&at, 0);
+            }
+            PickAction::ToggleBit { at, bit } => self.toggle_bit(at, bit),
+            PickAction::NamedValue { at, value } => self.set_named_value(at, value),
+            PickAction::KeyFile => self.ask_key_file(),
             PickAction::Write(path, bytes) => {
                 self.message = Some(match write_atomic(&path, &bytes) {
                     Ok(()) => format!("wrote {} ({})", path.display(), plural(bytes.len(), "byte")),
@@ -1543,6 +1581,13 @@ impl App {
                         None
                     }
                     Err(error) => refuse(input, format!("cannot read {}: {error}", path.display())),
+                }
+            }
+            Purpose::KeyFile => {
+                let path = typed_path(&input.text)?;
+                match self.add_key_file(&path) {
+                    Ok(()) => None,
+                    Err(message) => refuse(input, message),
                 }
             }
             Purpose::SaveAs => {

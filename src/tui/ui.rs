@@ -9,7 +9,8 @@ use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::app::{App, DocView, Focus, Mode, Picker};
 use super::editing::Input;
-use crate::core::{Document, Origin, Severity, Value};
+use crate::core::render::printable;
+use crate::core::{Document, InterpChoice, Origin, Severity, Value, Verification};
 use crate::registry::Registry;
 
 /// Hex pane: header (and end-of-contents) bytes of the selected node.
@@ -20,6 +21,17 @@ pub const CONTENT_STYLE: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const TYPE_STYLE: Style = Style::new().fg(Color::Cyan);
 const KEY_STYLE: Style = Style::new().fg(Color::DarkGray);
+/// Tree: what an interpretation reads a value as.
+const MEANING_STYLE: Style = Style::new().fg(Color::Green);
+
+/// At most `max` characters of the first line of `text`.
+fn first_chars(text: &str, max: usize) -> &str {
+    let line = text.lines().next().unwrap_or("");
+    match line.char_indices().nth(max) {
+        Some((end, _)) => &line[..end],
+        None => line,
+    }
+}
 /// Tree: the mark on nodes changed since the last save.
 const MODIFIED_STYLE: Style = Style::new().fg(Color::Magenta);
 /// Tree: rows that match the search.
@@ -190,15 +202,23 @@ fn draw_tree(frame: &mut Frame, view: &DocView, registry: &Registry, area: Rect,
             let special = registry
                 .format(layer.format)
                 .and_then(|f| f.summary(layer, id));
+            let meaning = node.label.as_ref().and_then(|l| l.meaning.as_deref());
             if let Some(summary) = special {
                 spans.push(Span::raw(format!("  {summary}")));
             } else if node.value == Value::Container {
                 spans.push(Span::styled(format!(" ({})", node.children.len()), DIM));
-            } else {
+            } else if !(meaning.is_some() && node.value == Value::Bytes) {
+                // Bytes an interpretation can read are shown as read.
                 let summary = layer.value_summary(id);
                 if !summary.is_empty() {
                     spans.push(Span::raw(format!("  {summary}")));
                 }
+            }
+            if let Some(meaning) = meaning {
+                spans.push(Span::styled(
+                    format!("  {}", printable(first_chars(meaning, 80))),
+                    MEANING_STYLE,
+                ));
             }
             // What the content was decoded as; a guess carries a `?`.
             if let Some(embedded) = &node.embedded {
@@ -274,6 +294,18 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
     if let Some(description) = node.label.as_ref().and_then(|l| l.description.clone()) {
         lines.push(field("part", description));
     }
+    if let Some(kind) = layer.interp.active.iter().find(|(root, _)| *root == id) {
+        let name = registry.kind_name(layer.format, kind.1).unwrap_or(kind.1);
+        let by = match layer.interp.choice {
+            InterpChoice::Host(_) => "named by what carries it",
+            InterpChoice::User(_) => "chosen",
+            _ => "detected",
+        };
+        lines.push(field("read as", format!("{name} · {by}")));
+    }
+    if let Some(meaning) = node.label.as_ref().and_then(|l| l.meaning.clone()) {
+        lines.push(field("means", printable(&meaning)));
+    }
 
     for (name, value) in layer.value_details(id) {
         lines.push(field(name, value));
@@ -308,27 +340,65 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
     }
 
     // Three separate verdicts. Valid is against the rule set of the
-    // format, where it has one; verification comes in a later milestone
-    // and shows as not checked.
+    // format and those of the interpretation; verified is what `V` found
+    // for the signatures at or under the node.
+    let good = Style::new().fg(Color::Green);
     let decoded = match layer.subtree_severity(id) {
         Some(Severity::Error) => Span::styled("✗", severity_style(Severity::Error)),
-        _ => Span::styled("✓", Style::new().fg(Color::Green)),
+        _ => Span::styled("✓", good),
     };
-    let valid = match registry.rule_set_name(layer) {
-        None => Span::raw("–"),
-        Some(name) if layer.subtree_invalid(id) => {
-            Span::styled(format!("✗ {name}"), severity_style(Severity::Warning))
-        }
-        Some(name) => Span::styled(format!("✓ {name}"), Style::new().fg(Color::Green)),
-    };
-    lines.push(Line::from(vec![
+    let mut verdicts = vec![
         Span::styled("decoded ", KEY_STYLE),
         decoded,
         Span::styled("   valid ", KEY_STYLE),
-        valid,
-        Span::styled("   verified ", KEY_STYLE),
-        Span::raw("–"),
-    ]));
+    ];
+    let mut sets = Vec::new();
+    if let Some(name) = registry.rule_set_name(layer) {
+        sets.push((name, layer.subtree_invalid(id)));
+    }
+    if layer.kind_of(id).is_some() {
+        let broken = layer.subtree_misread(id);
+        sets.extend(layer.interp.rule_sets.iter().map(|(_, name)| (*name, broken)));
+    }
+    if sets.is_empty() {
+        verdicts.push(Span::raw("–"));
+    }
+    for (i, (name, broken)) in sets.into_iter().enumerate() {
+        if i > 0 {
+            verdicts.push(Span::raw(" "));
+        }
+        verdicts.push(if broken {
+            Span::styled(format!("✗ {name}"), severity_style(Severity::Warning))
+        } else {
+            Span::styled(format!("✓ {name}"), good)
+        });
+    }
+    let checked: Vec<&Verification> = layer
+        .verified
+        .iter()
+        .filter(|v| v.node == id || layer.ancestors(v.node).any(|a| a == id))
+        .collect();
+    verdicts.push(Span::styled("   verified ", KEY_STYLE));
+    verdicts.push(match checked.as_slice() {
+        [] => Span::raw("–"),
+        all if all.iter().any(|v| v.ok == Some(false)) => {
+            Span::styled("✗", severity_style(Severity::Error))
+        }
+        all if all.iter().all(|v| v.ok == Some(true)) => Span::styled("✓", good),
+        _ => Span::styled("? not checked", DIM),
+    });
+    lines.push(Line::from(verdicts));
+    for v in checked.iter().filter(|v| v.node == id) {
+        let (mark, style) = match v.ok {
+            Some(true) => ("✓ verified ", good),
+            Some(false) => ("✗ verified ", severity_style(Severity::Error)),
+            None => ("? verified ", DIM),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(mark, style),
+            Span::raw(v.message.clone()),
+        ]));
+    }
 
     for d in &node.diagnostics {
         lines.push(Line::from(vec![
@@ -481,10 +551,20 @@ fn draw_status(
             ));
         }
         _ => {
-            let mut parts = vec![
-                describe_doc(registry, doc),
-                plural(doc.buffer.len(), "byte"),
-            ];
+            let mut parts = Vec::new();
+            // What the layer under the cursor is read as.
+            let layer = view.layer();
+            let kind = view
+                .selected
+                .as_ref()
+                .and_then(|path| layer.kind_of(path.id))
+                .or(layer.interp.active.first().map(|(_, kind)| *kind));
+            parts.extend(
+                kind.and_then(|kind| registry.kind_name(layer.format, kind))
+                    .map(str::to_string),
+            );
+            parts.push(describe_doc(registry, doc));
+            parts.push(plural(doc.buffer.len(), "byte"));
             if doc.canonical {
                 parts.push("canonical edits".to_string());
             }
@@ -526,6 +606,7 @@ const HELP: &[(&str, &str)] = &[
     ("t", "Change the tag, key or label"),
     ("c / C", "Canonicalise the node / canonical form for edits"),
     ("v", "Validate: list every problem in the file"),
+    ("V", "Verify signatures and MACs with the keys at hand"),
     ("a / i / o", "Add inside / before / after"),
     ("d", "Delete the node"),
     ("Alt+↑ Alt+↓", "Move the node among its siblings"),
@@ -537,7 +618,7 @@ const HELP: &[(&str, &str)] = &[
     ("n / N", "Next / previous search hit"),
     ("g", "Go to offset (decimal or 0x hex)"),
     ("x", "Decode content as... (or remove it)"),
-    ("f", "Choose how the file is read"),
+    ("f", "Choose how the file is read, and what as"),
     ("?", "This help"),
     ("q", "Quit"),
     ("", ""),

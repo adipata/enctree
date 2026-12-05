@@ -62,6 +62,15 @@ impl Registry {
         }
     }
 
+    /// The formats and wrappers without any interpreter: every document
+    /// is shown as its generic structure only.
+    pub fn generic() -> Self {
+        Registry {
+            interpreters: Vec::new(),
+            ..Registry::builtin()
+        }
+    }
+
     pub fn formats(&self) -> impl Iterator<Item = &dyn Format> {
         self.formats.iter().map(|f| f.as_ref())
     }
