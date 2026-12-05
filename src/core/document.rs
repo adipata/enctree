@@ -115,6 +115,45 @@ pub struct BerHeader {
     pub length_form: LengthForm,
 }
 
+/// The head of a CBOR data item: major type, additional information and
+/// the argument that follows from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CborHeader {
+    /// 0 to 7.
+    pub major: u8,
+    /// The low five bits of the initial byte: 0 to 23 hold the argument,
+    /// 24 to 27 say how many bytes follow with it, 31 is the indefinite
+    /// form.
+    pub info: u8,
+    /// A length, a count, a tag number, a simple value, or the bits of a
+    /// floating-point number.
+    pub arg: u64,
+}
+
+impl CborHeader {
+    pub fn indefinite(&self) -> bool {
+        self.info == 31
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    String,
+    Array,
+    Object,
+}
+
+/// What a JSON node is. The header bytes of a member of an object start
+/// with its key and the colon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JsonHeader {
+    pub kind: JsonKind,
+    pub member: bool,
+}
+
 /// Format-specific header of a node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Header {
@@ -126,6 +165,10 @@ pub enum Header {
     PemBlock,
     /// Free text, such as the lines between PEM blocks.
     Text,
+    Cbor(CborHeader),
+    /// A key and its value in a CBOR map. It has no bytes of its own.
+    CborPair,
+    Json(JsonHeader),
     /// The whole buffer of a `raw` document, which has no structure of its
     /// own.
     Raw,
@@ -149,7 +192,11 @@ pub enum Value {
     Oid(String),
     /// The time as written, e.g. `260101120000Z`.
     Time(String),
+    /// A number that is not an integer, as text: `1.5`, `NaN`.
+    Float(String),
     Null,
+    /// A CBOR simple value other than false, true and null.
+    Simple(u8),
     /// The content is text that carries bytes in an encoding such as Base64
     /// or hex.
     Wrapped,
@@ -343,8 +390,16 @@ pub struct Document {
     /// Diagnostics that belong to no single node.
     pub diagnostics: Vec<Diagnostic>,
     pub dirty: bool,
+    /// New and changed nodes are written in canonical form (DER,
+    /// deterministic CBOR) instead of in the style they had. Set on the
+    /// outermost document; edits carry it to the documents nested in it.
+    pub canonical: bool,
+    /// The rule set the document was last checked against, e.g. `der`.
+    pub rule_set: Option<&'static str>,
     /// Highest severity found in each node's subtree, filled by `finish`.
     subtree_severity: Vec<Option<Severity>>,
+    /// Whether a rule of `rule_set` is broken in each node's subtree.
+    subtree_invalid: Vec<bool>,
 }
 
 impl Document {
@@ -357,7 +412,10 @@ impl Document {
             nodes: Arena::new(),
             diagnostics: Vec::new(),
             dirty: false,
+            canonical: false,
+            rule_set: None,
             subtree_severity: Vec::new(),
+            subtree_invalid: Vec::new(),
         }
     }
 
@@ -376,6 +434,14 @@ impl Document {
         // In tree order every node comes after its parent, so one reverse
         // pass carries every severity up to the roots. Allocation order
         // would not do: edits can put a node under a younger parent.
+        let rule_set = self.rule_set;
+        let mut invalid: Vec<bool> = self
+            .nodes
+            .iter()
+            .map(|(_, n)| {
+                rule_set.is_some_and(|set| n.diagnostics.iter().any(|d| d.rule_set() == set))
+            })
+            .collect();
         let order = self.tree_order();
         for &id in order.iter().rev() {
             if let Some(parent) = self.nodes[id].parent {
@@ -383,9 +449,13 @@ impl Document {
                 if s > severity[parent.index()] {
                     severity[parent.index()] = s;
                 }
+                if invalid[id.index()] {
+                    invalid[parent.index()] = true;
+                }
             }
         }
         self.subtree_severity = severity;
+        self.subtree_invalid = invalid;
     }
 
     /// The nodes of this layer in tree order, without nested documents.
@@ -418,6 +488,15 @@ impl Document {
     /// Highest severity among the diagnostics of a node and its descendants.
     pub fn subtree_severity(&self, id: NodeId) -> Option<Severity> {
         self.subtree_severity.get(id.index()).copied().flatten()
+    }
+
+    /// Whether the node or one below it breaks a rule of the document's
+    /// rule set. Nested documents are judged on their own.
+    pub fn subtree_invalid(&self, id: NodeId) -> bool {
+        self.subtree_invalid
+            .get(id.index())
+            .copied()
+            .unwrap_or(false)
     }
 
     /// Highest severity anywhere in the document, nested documents

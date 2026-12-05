@@ -31,3 +31,10 @@ pub struct Diagnostic {
     /// Bytes in the document buffer the diagnostic refers to.
     pub byte_range: Range<usize>,
 }
+
+impl Diagnostic {
+    /// The rule set the diagnostic belongs to: `der` for `der.length`.
+    pub fn rule_set(&self) -> &'static str {
+        self.rule_id.split('.').next().unwrap_or(self.rule_id)
+    }
+}

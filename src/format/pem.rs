@@ -302,6 +302,8 @@ impl Format for Pem {
             .map(|&node| EmbedSite {
                 node,
                 wrapper: Some(wrap::base64::ID),
+                format: None,
+                origin: crate::core::Origin::Wrapper,
             })
             .collect()
     }

@@ -31,6 +31,12 @@ impl Registry {
             Box::new(format::ber::Ber),
             #[cfg(feature = "pem")]
             Box::new(format::pem::Pem),
+            #[cfg(feature = "jose")]
+            Box::new(format::jose_compact::JoseCompact),
+            #[cfg(feature = "json")]
+            Box::new(format::json::Json),
+            #[cfg(feature = "cbor")]
+            Box::new(format::cbor::Cbor),
             Box::new(format::raw::Raw),
         ];
         Registry {
@@ -202,6 +208,25 @@ impl Registry {
         Some(self.decode_layer(self.format(format)?, bytes, opts, depth))
     }
 
+    /// Decodes bytes that are to become children of `parent` in `layer`,
+    /// which is `depth` documents down.
+    pub fn decode_under(
+        &self,
+        layer: &Document,
+        parent: Option<NodeId>,
+        bytes: &[u8],
+        opts: &DecodeOpts,
+        depth: usize,
+    ) -> Option<Document> {
+        let format = self.format(layer.format)?;
+        let mut doc = format.decode_under(layer, parent, bytes, opts);
+        self.refresh(&mut doc);
+        if depth + 1 < opts.max_layers {
+            self.expand(&mut doc, format, opts, depth, false);
+        }
+        Some(doc)
+    }
+
     /// Decodes one layer and the documents nested in it.
     fn decode_layer(
         &self,
@@ -211,15 +236,73 @@ impl Registry {
         depth: usize,
     ) -> Document {
         let mut doc = format.decode(bytes, opts);
+        self.refresh(&mut doc);
         if depth + 1 < opts.max_layers {
-            self.expand(&mut doc, format, opts, depth);
+            self.expand(&mut doc, format, opts, depth, false);
         }
         doc
     }
 
-    /// Attaches nested documents where the format points at them.
-    fn expand(&self, doc: &mut Document, format: &dyn Format, opts: &DecodeOpts, depth: usize) {
-        let sites = format.embed_sites(doc);
+    /// Brings up to date what depends on how the nodes of a layer relate:
+    /// the names the format gives them, and the diagnostics of its rule
+    /// set. Called after decoding and after every edit.
+    pub fn refresh(&self, doc: &mut Document) {
+        let Some(format) = self.format(doc.format) else {
+            return;
+        };
+        let labels = format.annotate(doc);
+        let found = format.validate(doc);
+        for node in doc.nodes.items_mut() {
+            node.label = None;
+            node.diagnostics.retain(|d| !format.owns_rule(d.rule_id));
+        }
+        doc.diagnostics.retain(|d| !format.owns_rule(d.rule_id));
+        for (id, label) in labels {
+            doc.nodes[id].label = Some(label);
+        }
+        for diagnostic in found {
+            match diagnostic.node {
+                Some(id) => doc.nodes[id].diagnostics.push(diagnostic),
+                None => doc.diagnostics.push(diagnostic),
+            }
+        }
+        doc.rule_set = format.rule_set().map(|set| set.id);
+        doc.finish();
+    }
+
+    /// Attaches the nested documents a format points at with certainty
+    /// where there is none yet: after an edit, a node may have become one
+    /// that carries a document (a string put under `x5c`).
+    pub fn expand_missing(&self, doc: &mut Document, opts: &DecodeOpts, depth: usize) {
+        if depth + 1 < opts.max_layers
+            && let Some(format) = self.format(doc.format)
+        {
+            self.expand(doc, format, opts, depth, true);
+        }
+    }
+
+    /// The name of the rule set a layer is checked against.
+    pub fn rule_set_name(&self, doc: &Document) -> Option<&'static str> {
+        self.format(doc.format)?.rule_set().map(|set| set.name)
+    }
+
+    /// Attaches nested documents where the format points at them. With
+    /// `only_missing`, guesses are left out and nodes that carry a
+    /// document keep it.
+    fn expand(
+        &self,
+        doc: &mut Document,
+        format: &dyn Format,
+        opts: &DecodeOpts,
+        depth: usize,
+        only_missing: bool,
+    ) {
+        let mut sites = format.embed_sites(doc);
+        if only_missing {
+            sites.retain(|site| {
+                site.origin != Origin::Suggested && doc.node(site.node).embedded.is_none()
+            });
+        }
         if sites.is_empty() {
             return;
         }
@@ -227,34 +310,30 @@ impl Registry {
             let node = doc.node(site.node);
             let skip = node.payload_skip();
             let payload = &doc.buffer[node.span.content()][skip..];
-            match site.wrapper {
-                // The host says how its content is encoded: always attach,
-                // read as whatever the decoded bytes look most like.
-                Some(wrapper) => {
-                    let decoded = self.wrapper(wrapper).map(|w| w.decode(payload));
-                    let inner = match decoded {
-                        Some(Ok(bytes)) => {
-                            let inner_format = self
-                                .detect_direct(&bytes)
-                                .unwrap_or_else(|| self.fallback());
-                            Ok(self.decode_layer(inner_format, &bytes, opts, depth + 1))
-                        }
-                        Some(Err(e)) => Err(e.message),
-                        None => Err(format!("no `{}` wrapper in this build", wrapper.0)),
+            let guess = site.origin == Origin::Suggested;
+            // Through the text encoding, where the host says there is one.
+            let (steps, bytes) = match site.wrapper {
+                Some(id) => {
+                    let decoded = match self.wrapper(id) {
+                        Some(wrapper) => wrapper
+                            .decode(payload)
+                            .map(|bytes| (wrapper.style(payload), bytes))
+                            .map_err(|e| e.message)
+                            .and_then(|(style, bytes)| {
+                                // What a format merely recognises must come
+                                // back as written, spare bits and all.
+                                if site.origin != Origin::Wrapper
+                                    && wrapper.encode(&bytes, &style) != payload
+                                {
+                                    return Err(format!("not plain {}", wrapper.name()));
+                                }
+                                Ok((style, bytes))
+                            }),
+                        None => Err(format!("no `{}` wrapper in this build", id.0)),
                     };
-                    match inner {
-                        Ok(inner) => {
-                            let style = self.wrapper(wrapper).map(|w| w.style(payload));
-                            doc.nodes[site.node].embedded = Some(Embedded {
-                                skip,
-                                steps: vec![Step {
-                                    wrapper,
-                                    style: style.unwrap_or_default(),
-                                }],
-                                doc: Box::new(inner),
-                                origin: Origin::Wrapper,
-                            });
-                        }
+                    match decoded {
+                        Ok((style, bytes)) => (vec![Step { wrapper: id, style }], bytes),
+                        Err(_) if site.origin != Origin::Wrapper => continue,
                         Err(message) => {
                             let byte_range = doc.nodes[site.node].span.content();
                             doc.nodes[site.node].diagnostics.push(Diagnostic {
@@ -264,26 +343,38 @@ impl Registry {
                                 node: Some(site.node),
                                 byte_range,
                             });
+                            continue;
                         }
                     }
                 }
+                None => (Vec::new(), payload.to_vec()),
+            };
+            let inner_format = match site.format.and_then(|id| self.format(id)) {
+                Some(format) => format,
                 // A guess: attach only what parses without a single error.
-                None => {
+                None if guess => {
                     let clean = self
                         .formats()
                         .filter(|f| f.selectable())
-                        .find(|f| f.detect(payload) == Confidence::High);
-                    if let Some(inner_format) = clean {
-                        let inner = self.decode_layer(inner_format, payload, opts, depth + 1);
-                        doc.nodes[site.node].embedded = Some(Embedded {
-                            skip,
-                            steps: Vec::new(),
-                            doc: Box::new(inner),
-                            origin: Origin::Suggested,
-                        });
+                        .find(|f| f.detect(&bytes) == Confidence::High);
+                    match clean {
+                        Some(format) => format,
+                        None => continue,
                     }
                 }
-            }
+                // The host says there is a document: read it as whatever
+                // the bytes look most like.
+                None => self
+                    .detect_direct(&bytes)
+                    .unwrap_or_else(|| self.fallback()),
+            };
+            let inner = self.decode_layer(inner_format, &bytes, opts, depth + 1);
+            doc.nodes[site.node].embedded = Some(Embedded {
+                skip,
+                steps,
+                doc: Box::new(inner),
+                origin: site.origin,
+            });
         }
         doc.finish();
     }
@@ -381,6 +472,8 @@ impl Registry {
                 self.decode_layer(format, payload, opts, depth + 1),
             ),
         };
+        let mut inner = inner;
+        inner.canonical = doc.canonical;
         let host = &mut doc.nodes[node];
         // Text that carries a document is shown as such, not as hex.
         if !steps.is_empty() && host.value == Value::Bytes && origin == Origin::Wrapper {

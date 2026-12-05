@@ -204,7 +204,7 @@ fn certificate_opens_with_tree_detail_and_hex() {
     assert!(text.contains("offset  0  header 4  length 485"));
     assert!(text.contains("tag     universal 16, constructed"));
     assert!(text.contains("length  long form, 2 octets"));
-    assert!(text.contains("decoded ✓   valid –   verified –"));
+    assert!(text.contains("decoded ✓   valid ✓ DER   verified –"));
     assert!(text.contains("00000000 30 82 01 E5 30 82 01 8A"));
     assert!(text.contains("BER · 489 bytes"));
     assert_eq!(screen.app.view().unwrap().bytes_per_row, 16);
@@ -552,7 +552,14 @@ fn search_steps_through_hits_in_every_layer() {
     for (query, line) in [
         ("x509", ""),
         ("pem cert", "▾ PEM CERTIFICATE  → BER"),
-        ("2.5.29.17", "• OBJECT IDENTIFIER  2.5.29.17"),
+        (
+            "2.5.29.17",
+            "• OBJECT IDENTIFIER  2.5.29.17  subjectAltName",
+        ),
+        (
+            "subjectalt",
+            "• OBJECT IDENTIFIER  2.5.29.17  subjectAltName",
+        ),
         ("utctime", "• UTCTime  2026-12-05 14:34:24 UTC"),
         ("2027-12", "• UTCTime  2027-12-05 14:34:24 UTC"),
         ("65537", "• INTEGER  65537"),
@@ -591,7 +598,10 @@ fn search_steps_through_hits_in_every_layer() {
     screen.key(KeyCode::Home);
     screen.key(KeyCode::Char('/'));
     screen.type_text("06 03 55 1d 11");
-    assert_eq!(screen.selected_line(), "• OBJECT IDENTIFIER  2.5.29.17");
+    assert_eq!(
+        screen.selected_line(),
+        "• OBJECT IDENTIFIER  2.5.29.17  subjectAltName"
+    );
     assert!(screen.status().contains("1 of 1"));
     // ... and in the PEM text itself.
     screen.key(KeyCode::Esc);
@@ -663,7 +673,10 @@ fn decode_as_dialog_for_a_node() {
     let text = screen.text();
     assert!(text.contains("┌ Decode content of UTF8String as ─"));
     // Detection ranks the reading that parses cleanly first.
-    assert!(text.contains("Base64 → BER     parses cleanly"));
+    assert!(
+        text.lines()
+            .any(|l| l.contains(" Base64 → BER ") && l.contains("parses cleanly"))
+    );
     assert_eq!(screen.picker_labels()[0], "Base64 → BER");
     assert!(
         !screen
@@ -722,7 +735,10 @@ fn decode_as_dialog_for_the_file() {
     screen.key(KeyCode::Char('f'));
     let text = screen.text();
     assert!(text.contains("┌ Read file as ─"));
-    assert!(text.contains("hex → BER        parses cleanly"));
+    assert!(
+        text.lines()
+            .any(|l| l.contains(" hex → BER ") && l.contains("parses cleanly"))
+    );
     assert_eq!(screen.picker_labels()[0], "hex → BER");
 
     // Reading the hex digits themselves as BER is allowed, and wrong.

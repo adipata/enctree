@@ -118,7 +118,9 @@ pub fn edit_text(doc: &Document, id: NodeId, kind: EditorKind) -> String {
             Some(h) => format!("{} {}", type_name(&h), form_word(h.constructed)),
             None => String::new(),
         },
-        EditorKind::Hex | EditorKind::Raw | EditorKind::Toggle => String::new(),
+        EditorKind::Hex | EditorKind::Raw | EditorKind::Toggle | EditorKind::Notation => {
+            String::new()
+        }
     }
 }
 
@@ -134,9 +136,26 @@ pub fn parse_edit(
     match kind {
         EditorKind::Number => parse_number(text).map(Edit::Content),
         EditorKind::Text => parse_text(&h, text).map(Edit::Content),
-        EditorKind::Oid => parse_oid(text, h.number == 13)
-            .map(Edit::Content)
-            .map_err(EditError::new),
+        EditorKind::Oid => {
+            // A name from the registry stands for its identifier.
+            let dotted = match crate::oid::resolve(text) {
+                Some(dotted) if h.number != 13 => dotted,
+                _ => text.trim().to_string(),
+            };
+            parse_oid(&dotted, h.number == 13)
+                .map(Edit::Content)
+                .map_err(|message| {
+                    let named = text.trim().chars().any(|c| c.is_alphabetic());
+                    EditError::new(if named {
+                        format!(
+                            "\"{}\" is not a known name; Tab completes names",
+                            text.trim()
+                        )
+                    } else {
+                        message
+                    })
+                })
+        }
         EditorKind::Time => parse_time(text, h.number == 24).map(Edit::Content),
         EditorKind::Bits => parse_bits(text).map(Edit::Content),
         EditorKind::Toggle => {
@@ -147,6 +166,7 @@ pub fn parse_edit(
             .map(|h| Edit::Header(Header::Ber(h)))
             .map_err(EditError::new),
         EditorKind::Hex | EditorKind::Raw => Err(EditError::new("handled by the caller")),
+        EditorKind::Notation => Err(EditError::new("BER has no text notation")),
     }
 }
 
@@ -503,7 +523,7 @@ pub fn rewrite_header(doc: &Document, id: NodeId, content_len: usize, out: &mut 
             let plain =
                 node.span.content_len >= 0x80 && h.length_form == LengthForm::Long(needed as u8);
             let style = BerHeader {
-                length_form: if plain {
+                length_form: if plain || doc.canonical {
                     LengthForm::Short
                 } else {
                     h.length_form

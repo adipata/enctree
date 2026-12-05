@@ -387,11 +387,11 @@ PEM CERTIFICATE
         INTEGER 2
       INTEGER 20017429960312
       SEQUENCE
-        OBJECT IDENTIFIER 1.2.840.10045.4.3.2
+        OBJECT IDENTIFIER 1.2.840.10045.4.3.2  ecdsa-with-SHA256
       SEQUENCE
         SET
           SEQUENCE
-            OBJECT IDENTIFIER 2.5.4.3
+            OBJECT IDENTIFIER 2.5.4.3  commonName
             UTF8String Example CA
       SEQUENCE
         UTCTime 2026-01-01 00:00:00 UTC
@@ -399,15 +399,15 @@ PEM CERTIFICATE
       SEQUENCE
         SET
           SEQUENCE
-            OBJECT IDENTIFIER 2.5.4.3
+            OBJECT IDENTIFIER 2.5.4.3  commonName
             UTF8String Example CA
       SEQUENCE
         SEQUENCE
-          OBJECT IDENTIFIER 1.2.840.10045.2.1
-          OBJECT IDENTIFIER 1.2.840.10045.3.1.7
+          OBJECT IDENTIFIER 1.2.840.10045.2.1  id-ecPublicKey
+          OBJECT IDENTIFIER 1.2.840.10045.3.1.7  prime256v1
         BIT STRING 04AABBCCDDEEFF0011
     SEQUENCE
-      OBJECT IDENTIFIER 1.2.840.10045.4.3.2
+      OBJECT IDENTIFIER 1.2.840.10045.4.3.2  ecdsa-with-SHA256
     BIT STRING
       SEQUENCE
         INTEGER 1
@@ -559,7 +559,8 @@ fn nodes_are_retagged_deleted_and_moved() {
     s.char('t');
     assert!(s.text().contains("SEQUENCE constructed"));
     s.enter("set");
-    assert_eq!(s.selected_line(), "▾ SET (3) *");
+    // The elements are not in the order DER asks of a SET.
+    assert_eq!(s.selected_line(), "▾ SET (3) * !");
     s.char('t');
     s.enter("[5]");
     assert_eq!(s.selected_line(), "▾ [5] (3) *");

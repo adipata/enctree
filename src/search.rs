@@ -2,7 +2,7 @@
 //!
 //! A query matches a node when it occurs, ignoring case, in the node's
 //! field name, type name or value (text, number in decimal, OID in dotted
-//! form, time). A query that reads as hex bytes also matches the deepest
+//! form or by its name in the registry, time). A query that reads as hex bytes also matches the deepest
 //! node at each place the bytes occur.
 
 use std::collections::HashSet;
@@ -57,7 +57,8 @@ fn text_matches(
         return true;
     }
     match &node.value {
-        Value::Text(s) | Value::Oid(s) => contains(s),
+        Value::Text(s) | Value::Float(s) => contains(s),
+        Value::Oid(s) => contains(s) || crate::oid::matches(s, needle),
         Value::Time(s) => contains(s) || pretty_time(s).is_some_and(|p| contains(&p)),
         // Decimal of a huge number is slow to produce; hex search finds it.
         Value::Int(n) if n.bits() <= 4096 => n.to_string().contains(needle),
