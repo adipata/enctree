@@ -174,6 +174,18 @@ impl Newline {
     }
 }
 
+/// Layout of hex text beyond digits and separators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HexLayout {
+    #[default]
+    Plain,
+    /// `xxd`: offset, colon, two-byte groups, ASCII column.
+    Xxd,
+    /// `hexdump -C`: offset, two groups of eight bytes, ASCII between
+    /// bars, and a last line holding the length.
+    HexdumpC,
+}
+
 /// How encoded text was laid out, kept so that re-encoding after a change
 /// gives text of the same shape. Not every wrapper uses every field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -189,6 +201,8 @@ pub struct TextStyle {
     pub uppercase: bool,
     /// Hex: character between bytes.
     pub separator: Option<u8>,
+    /// Hex: a dump with offset and ASCII columns.
+    pub layout: HexLayout,
 }
 
 /// One step from a host node's content to the bytes of the document nested
@@ -278,7 +292,11 @@ pub struct Node {
     /// Nested document decoded from this node's content.
     pub embedded: Option<Embedded>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Written or changed by an edit since the document was last saved.
     pub modified: bool,
+    /// No longer part of the tree: removed by an edit. The arena only
+    /// grows, so removed nodes stay in it.
+    pub detached: bool,
 }
 
 impl Node {
@@ -293,6 +311,7 @@ impl Node {
             embedded: None,
             diagnostics: Vec::new(),
             modified: false,
+            detached: false,
         }
     }
 
@@ -354,9 +373,11 @@ impl Document {
                 n.max_severity().max(nested)
             })
             .collect();
-        // Children are allocated after their parents, so one reverse pass
-        // carries every severity up to the roots.
-        for id in self.nodes.ids().rev() {
+        // In tree order every node comes after its parent, so one reverse
+        // pass carries every severity up to the roots. Allocation order
+        // would not do: edits can put a node under a younger parent.
+        let order = self.tree_order();
+        for &id in order.iter().rev() {
             if let Some(parent) = self.nodes[id].parent {
                 let s = severity[id.index()];
                 if s > severity[parent.index()] {
@@ -365,6 +386,22 @@ impl Document {
             }
         }
         self.subtree_severity = severity;
+    }
+
+    /// The nodes of this layer in tree order, without nested documents.
+    pub fn tree_order(&self) -> Vec<NodeId> {
+        let mut order = Vec::with_capacity(self.nodes.len());
+        let mut stack: Vec<NodeId> = self.roots.iter().rev().copied().collect();
+        while let Some(id) = stack.pop() {
+            order.push(id);
+            stack.extend(self.nodes[id].children.iter().rev());
+        }
+        order
+    }
+
+    /// The nodes that are part of the tree, in allocation order.
+    pub fn live(&self) -> impl Iterator<Item = (NodeId, &Node)> {
+        self.nodes.iter().filter(|(_, n)| !n.detached)
     }
 
     pub fn node(&self, id: NodeId) -> &Node {
@@ -395,8 +432,7 @@ impl Document {
     /// nested documents included.
     pub fn count(&self, severity: Severity) -> usize {
         let in_nodes: usize = self
-            .nodes
-            .iter()
+            .live()
             .map(|(_, n)| {
                 n.diagnostics
                     .iter()
@@ -451,21 +487,16 @@ impl Document {
     pub fn is_dirty(&self) -> bool {
         self.dirty
             || self
-                .nodes
-                .iter()
+                .live()
                 .filter_map(|(_, n)| n.embedded.as_ref())
                 .any(|e| e.doc.is_dirty())
     }
 
     /// Number of nodes, nested documents included.
     pub fn total_nodes(&self) -> usize {
-        let nested: usize = self
-            .nodes
-            .iter()
-            .filter_map(|(_, n)| n.embedded.as_ref())
-            .map(|e| e.doc.total_nodes())
-            .sum();
-        self.nodes.len() + nested
+        self.live()
+            .map(|(_, n)| 1 + n.embedded.as_ref().map_or(0, |e| e.doc.total_nodes()))
+            .sum()
     }
 
     /// The document reached by descending through the given host nodes.

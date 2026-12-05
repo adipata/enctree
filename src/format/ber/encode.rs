@@ -1,8 +1,8 @@
 use crate::core::{BerHeader, Document, Header, LengthForm, NodeId, TagClass};
 use crate::format::ContentOverrides;
 
-/// Writes the document. A node that is unmodified and whose content length
-/// did not change keeps its original header octets; otherwise, and always
+/// Writes the document. A node whose content length did not change keeps
+/// its header octets; otherwise, and always
 /// with `fresh`, the header is written from its decoded fields. Bytes that
 /// could not be decoded are copied.
 pub fn encode(doc: &Document, overrides: &ContentOverrides, fresh: bool, out: &mut Vec<u8>) {
@@ -37,7 +37,7 @@ fn encode_node(
         &doc.buffer[span.content()]
     };
 
-    if fresh || node.modified || content.len() != span.content_len {
+    if fresh || content.len() != span.content_len {
         write_header(&header, content.len(), out);
     } else {
         out.extend_from_slice(&doc.buffer[span.header()]);
@@ -50,6 +50,23 @@ fn encode_node(
 /// Writes identifier and length octets. The length keeps its recorded form
 /// where the value fits; otherwise the shortest form that fits is used.
 pub fn write_header(h: &BerHeader, content_len: usize, out: &mut Vec<u8>) {
+    write_identifier(h, out);
+    write_length(h, content_len, out);
+}
+
+/// Number of identifier octets at the start of a header.
+pub fn identifier_len(header: &[u8]) -> usize {
+    match header.first() {
+        None => 0,
+        Some(first) if first & 0x1f != 0x1f => 1,
+        Some(_) => {
+            let more = header[1..].iter().position(|b| b & 0x80 == 0);
+            more.map_or(header.len(), |i| i + 2)
+        }
+    }
+}
+
+pub fn write_identifier(h: &BerHeader, out: &mut Vec<u8>) {
     let class = match h.class {
         TagClass::Universal => 0u8,
         TagClass::Application => 1,
@@ -67,14 +84,21 @@ pub fn write_header(h: &BerHeader, content_len: usize, out: &mut Vec<u8>) {
             out.push(if i > 0 { group | 0x80 } else { group });
         }
     }
+}
 
+/// Writes the length octets and returns the form they have.
+pub fn write_length(h: &BerHeader, content_len: usize, out: &mut Vec<u8>) -> LengthForm {
     let needed = (usize::BITS - content_len.leading_zeros())
         .div_ceil(8)
         .max(1) as usize;
     match h.length_form {
-        LengthForm::Indefinite if h.constructed => out.push(0x80),
+        LengthForm::Indefinite if h.constructed => {
+            out.push(0x80);
+            LengthForm::Indefinite
+        }
         LengthForm::Short | LengthForm::Indefinite if content_len < 0x80 => {
-            out.push(content_len as u8)
+            out.push(content_len as u8);
+            LengthForm::Short
         }
         form => {
             let octets = match form {
@@ -87,6 +111,7 @@ pub fn write_header(h: &BerHeader, content_len: usize, out: &mut Vec<u8>) {
                 let shift = 8 * i as u32;
                 out.push(content_len.checked_shr(shift).unwrap_or(0) as u8);
             }
+            LengthForm::Long(octets as u8)
         }
     }
 }

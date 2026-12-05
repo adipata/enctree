@@ -8,6 +8,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Wrap};
 
 use super::app::{App, DocView, Focus, Mode, Picker};
+use super::editing::Input;
 use crate::core::{Document, Origin, Severity, Value};
 use crate::registry::Registry;
 
@@ -19,6 +20,8 @@ pub const CONTENT_STYLE: Style = Style::new().fg(Color::Black).bg(Color::Cyan);
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const TYPE_STYLE: Style = Style::new().fg(Color::Cyan);
 const KEY_STYLE: Style = Style::new().fg(Color::DarkGray);
+/// Tree: the mark on nodes changed since the last save.
+const MODIFIED_STYLE: Style = Style::new().fg(Color::Magenta);
 /// Tree: rows that match the search.
 pub const HIT_STYLE: Style = Style::new().fg(Color::Yellow);
 
@@ -118,6 +121,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Help => draw_help(frame),
         Mode::Picker(picker) => draw_picker(frame, picker),
+        Mode::Input(input) => draw_input(frame, input),
         _ => {}
     }
 }
@@ -159,7 +163,8 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
 
 fn draw_tree(frame: &mut Frame, view: &DocView, registry: &Registry, area: Rect, focused: bool) {
     if view.rows().is_empty() {
-        frame.render_widget(Paragraph::new(Span::styled("(empty)", DIM)), area);
+        let hint = "(empty)  press a to add an element";
+        frame.render_widget(Paragraph::new(Span::styled(hint, DIM)), area);
         return;
     }
     let lines: Vec<Line> = view
@@ -201,6 +206,9 @@ fn draw_tree(frame: &mut Frame, view: &DocView, registry: &Registry, area: Rect,
                     ""
                 };
                 spans.push(Span::styled(format!("  → {name}{guess}"), DIM));
+            }
+            if node.modified {
+                spans.push(Span::styled(" *", MODIFIED_STYLE));
             }
             if let Some(severity) = layer.subtree_severity(id) {
                 spans.push(Span::styled(
@@ -275,6 +283,9 @@ fn draw_detail(frame: &mut Frame, view: &mut DocView, registry: &Registry, area:
         for (name, value) in format.header_details(layer, id) {
             lines.push(field(name, value));
         }
+    }
+    if node.modified {
+        lines.push(field("edited", "not saved yet".to_string()));
     }
     if let Some(embedded) = &node.embedded {
         lines.push(field(
@@ -420,7 +431,7 @@ fn draw_status(
 ) {
     let doc = &view.doc;
     let mut spans = Vec::new();
-    let mut hints = "? help  / search  x decode as  q quit ";
+    let mut hints = "? help  Enter edit  a add  / search  q quit ";
     let hit_count = |spans: &mut Vec<Span>| {
         let total = view.hits().len();
         let text = match view.current_hit() {
@@ -442,6 +453,10 @@ fn draw_status(
         Mode::Goto { input } => {
             spans.push(Span::raw(format!(" go to offset: {input}█")));
             hints = "decimal or 0x hex  Enter go  Esc cancel ";
+        }
+        Mode::Confirm(confirm) => {
+            spans.push(Span::styled(format!(" {}", confirm.question), HIT_STYLE));
+            hints = "y yes  any other key no ";
         }
         _ if message.is_some() => {
             spans.push(Span::styled(
@@ -480,14 +495,23 @@ fn draw_status(
 }
 
 const HELP: &[(&str, &str)] = &[
-    ("↑ ↓", "Previous / next node"),
-    ("←", "Collapse, or go to parent"),
-    ("→", "Expand, or go to first child"),
+    ("↑ ↓ ← →", "Move; collapse or parent; expand or child"),
     ("PgUp PgDn Home End", "Page, first, last"),
     ("Shift+→ / Shift+←", "Expand / collapse the whole subtree"),
     ("Tab / Shift+Tab", "Cycle focus: tree, detail, hex"),
     ("Alt+← Alt+→, Alt+1..9", "Switch file"),
+    ("Ctrl+O Ctrl+N", "Open a file, new file"),
+    ("Ctrl+S / S", "Save / save as (binary, PEM, Base64, hex)"),
     ("Ctrl+W", "Close file"),
+    ("Enter or e / E", "Edit the value / choose an editor"),
+    ("t", "Change the tag or type"),
+    ("a / i / o", "Add inside / before / after"),
+    ("d", "Delete the node"),
+    ("Alt+↑ Alt+↓", "Move the node among its siblings"),
+    ("y / Y", "Copy the node / copy as hex, PEM, ..."),
+    ("p / P", "Paste after / inside"),
+    ("l / w", "Load from a file / write node to a file"),
+    ("u / Ctrl+R", "Undo / redo"),
     ("/", "Search names, types, values, hex bytes"),
     ("n / N", "Next / previous search hit"),
     ("g", "Go to offset (decimal or 0x hex)"),
@@ -554,17 +578,75 @@ fn draw_picker(frame: &mut Frame, picker: &Picker) {
     );
 }
 
-fn draw_help(frame: &mut Frame) {
-    let popup = centered(frame.area(), 66, HELP.len() as u16 + 2);
-    let lines: Vec<Line> = HELP
-        .iter()
-        .map(|(keys, action)| {
-            Line::from(vec![
-                Span::styled(format!(" {keys:<23}"), TYPE_STYLE),
-                Span::raw(*action),
-            ])
+/// The box a value, a file name or a label is typed in.
+fn draw_input(frame: &mut Frame, input: &Input) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).clamp(20, 78);
+    let inner = usize::from(width.saturating_sub(4)).max(1);
+    // The text in rows of the inner width, with room for the cursor after
+    // the last character.
+    let chars: Vec<char> = input.text.chars().collect();
+    let rows = (chars.len() / inner + 1).max(1);
+    let shown = rows.min(8);
+    let cursor_row = input.cursor / inner;
+    let first = (cursor_row + 1).saturating_sub(shown);
+    let cursor_style = Style::new().add_modifier(Modifier::REVERSED);
+    let mut lines: Vec<Line> = (first..first + shown)
+        .map(|row| {
+            let start = row * inner;
+            let mut spans = vec![Span::raw(" ")];
+            for i in start..(start + inner).min(chars.len() + 1) {
+                let c = chars.get(i).copied().unwrap_or(' ');
+                let style = if i == input.cursor {
+                    cursor_style
+                } else {
+                    Style::new()
+                };
+                spans.push(Span::styled(c.to_string(), style));
+            }
+            Line::from(spans)
         })
         .collect();
+    match &input.error {
+        Some(error) => lines.push(Line::styled(
+            format!(" {error}"),
+            severity_style(Severity::Error),
+        )),
+        None => lines.push(Line::styled(format!(" {}", input.hint), DIM)),
+    }
+    lines.push(Line::styled(
+        " Enter accept  Esc cancel  Ctrl+U clear  Ctrl+V paste",
+        DIM,
+    ));
+    let popup = centered(area, width, lines.len() as u16 + 2);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(Block::bordered().title(format!(" {} ", input.title))),
+        popup,
+    );
+}
+
+fn draw_help(frame: &mut Frame) {
+    let area = frame.area();
+    let cell = |(keys, action): &(&str, &str)| {
+        vec![
+            Span::styled(format!(" {keys:<23}"), TYPE_STYLE),
+            Span::raw(format!("{action:<42}")),
+        ]
+    };
+    // Two columns where one would not fit and the screen is wide enough.
+    let fits = HELP.len() + 2 <= usize::from(area.height);
+    let columns = if fits || area.width < 134 { 1 } else { 2 };
+    let rows = HELP.len().div_ceil(columns);
+    let lines: Vec<Line> = (0..rows)
+        .map(|row| {
+            let cells = (0..columns).filter_map(|column| HELP.get(row + column * rows));
+            Line::from(cells.flat_map(cell).collect::<Vec<_>>())
+        })
+        .collect();
+    let popup = centered(area, 66 * columns as u16 + 2, rows as u16 + 2);
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(" Keys ")),

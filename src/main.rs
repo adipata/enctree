@@ -8,12 +8,12 @@ use enctree::format::DecodeOpts;
 use enctree::registry::Registry;
 use enctree::tui::{self, App};
 
-/// Inspect encoded cryptographic structures (ASN.1 BER/DER, PEM) in the terminal.
+/// Inspect and edit encoded cryptographic structures (ASN.1 BER/DER, PEM) in the terminal.
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
     /// Files to open, each in its own tab: binary, PEM, Base64 or hex text.
-    #[arg(required = true)]
+    /// Without any, an empty file is started.
     files: Vec<PathBuf>,
 }
 
@@ -33,6 +33,18 @@ fn main() -> Result<()> {
         docs.push(registry.open(source, &opts));
     }
 
-    tui::run(App::new(registry, docs)).context("terminal error")?;
+    if docs.is_empty() {
+        let format = registry.creatable().first().map(|f| f.id());
+        let format = format.context("no format in this build can start a new file")?;
+        docs.push(registry.new_document(format));
+    }
+
+    #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
+    let mut app = App::new(registry, docs);
+    #[cfg(feature = "clipboard")]
+    {
+        app.clipboard = Box::new(tui::clipboard::SystemClipboard::default());
+    }
+    tui::run(app).context("terminal error")?;
     Ok(())
 }

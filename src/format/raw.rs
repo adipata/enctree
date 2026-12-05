@@ -23,6 +23,10 @@ impl Format for Raw {
         false
     }
 
+    fn structural(&self) -> bool {
+        false
+    }
+
     fn detect(&self, _bytes: &[u8]) -> Confidence {
         Confidence::None
     }

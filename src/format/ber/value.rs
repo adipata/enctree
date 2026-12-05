@@ -197,7 +197,7 @@ fn decode_oid(content: &[u8], relative: bool) -> Result<String, String> {
 /// Loose shape check for UTCTime and GeneralizedTime: digits, an optional
 /// fraction (GeneralizedTime only), then `Z`, a `+hhmm`/`-hhmm` offset, or
 /// nothing (GeneralizedTime local time).
-fn plausible_time(content: &[u8], generalized: bool) -> bool {
+pub(super) fn plausible_time(content: &[u8], generalized: bool) -> bool {
     let digits = content.iter().take_while(|b| b.is_ascii_digit()).count();
     let mut rest = &content[digits..];
     let digits_ok = if generalized {

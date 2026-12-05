@@ -1,6 +1,8 @@
 //! Full-screen terminal interface: tabs, tree, detail and hex panes.
 
 pub mod app;
+pub mod clipboard;
+pub mod editing;
 pub mod ui;
 
 use std::io;
@@ -8,6 +10,7 @@ use std::io;
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
 
 pub use app::{App, DocView, Focus, Mode, Picker};
+pub use editing::{Confirm, Input};
 
 /// Runs the interface until the user quits. The terminal is restored on
 /// return and on panic.

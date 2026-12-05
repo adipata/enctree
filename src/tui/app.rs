@@ -5,9 +5,12 @@ use std::collections::HashSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+use super::clipboard::{Clipboard, MemoryClipboard};
+use super::editing::{Clip, Confirm, Input, PickAction};
 use crate::core::{Confidence, Document, Node, NodePath, Origin, Severity};
+use crate::edit::{self, History, TreePath};
 use crate::format::DecodeOpts;
-use crate::registry::{Candidate, Registry};
+use crate::registry::Registry;
 use crate::search;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +31,9 @@ pub struct Row {
 pub struct DocView {
     pub doc: Document,
     pub selected: Option<NodePath>,
-    expanded: HashSet<NodePath>,
+    /// What can be undone and redone.
+    pub history: History,
+    pub(super) expanded: HashSet<NodePath>,
     rows: Vec<Row>,
     /// Index of the first visible tree row.
     pub tree_scroll: usize,
@@ -56,6 +61,7 @@ impl DocView {
         let mut view = DocView {
             selected: doc.root_paths().into_iter().next(),
             doc,
+            history: History::default(),
             expanded: HashSet::new(),
             rows: Vec::new(),
             tree_scroll: 0,
@@ -79,7 +85,7 @@ impl DocView {
         view
     }
 
-    fn open_levels(&mut self, path: NodePath, levels: usize) {
+    pub(super) fn open_levels(&mut self, path: NodePath, levels: usize) {
         let Some((_, node)) = self.doc.resolve(&path) else {
             return;
         };
@@ -129,7 +135,7 @@ impl DocView {
         self.doc.resolve(self.selected.as_ref()?)
     }
 
-    fn rebuild_rows(&mut self) {
+    pub(super) fn rebuild_rows(&mut self) {
         self.rows.clear();
         let mut stack: Vec<Row> = self
             .doc
@@ -156,7 +162,7 @@ impl DocView {
     }
 
     /// Selects a node from the tree and moves the hex cursor to its start.
-    fn select(&mut self, path: NodePath) {
+    pub(super) fn select(&mut self, path: NodePath) {
         if let Some((_, node)) = self.doc.resolve(&path) {
             self.hex_cursor = node.span.offset;
             self.selected = Some(path);
@@ -166,7 +172,7 @@ impl DocView {
     }
 
     /// Selects a node wherever it is, opening the tree down to it.
-    fn reveal(&mut self, path: NodePath) {
+    pub(super) fn reveal(&mut self, path: NodePath) {
         let mut changed = false;
         let mut above = self.doc.parent_of(&path);
         while let Some(p) = above {
@@ -279,13 +285,13 @@ impl DocView {
         self.set_hex_cursor(self.hex_cursor.saturating_add_signed(delta));
     }
 
-    fn set_hits(&mut self, query: &str, hits: Vec<NodePath>) {
+    pub(super) fn set_hits(&mut self, query: &str, hits: Vec<NodePath>) {
         self.query = query.to_string();
         self.hit_set = hits.iter().cloned().collect();
         self.hits = hits;
     }
 
-    fn clear_hits(&mut self) {
+    pub(super) fn clear_hits(&mut self) {
         self.set_hits("", Vec::new());
     }
 
@@ -363,11 +369,73 @@ impl DocView {
 
     /// Forgets view state that refers into the document nested in `host`,
     /// after that document was replaced or removed.
-    fn forget_below(&mut self, host: &NodePath) {
+    pub(super) fn forget_below(&mut self, host: &NodePath) {
         let prefix: Vec<_> = host.hosts.iter().copied().chain([host.id]).collect();
         self.expanded.retain(|p| !p.hosts.starts_with(&prefix));
         self.clear_hits();
         self.rebuild_rows();
+    }
+
+    /// The positions, relative to `target`, of the expanded nodes at and
+    /// under it. An edit may replace the nodes there by new ones; with
+    /// this the tree stays open the way it was.
+    pub(super) fn expansion_under(&self, target: &[usize]) -> Vec<TreePath> {
+        let mut found = Vec::new();
+        let Some(root) = edit::node_at(&self.doc, target) else {
+            return found;
+        };
+        let mut stack = vec![(root, TreePath::new())];
+        while let Some((node, relative)) = stack.pop() {
+            if !self.expanded.contains(&node) {
+                continue;
+            }
+            for (i, child) in self.doc.children_of(&node).into_iter().enumerate() {
+                stack.push((child, relative.iter().copied().chain([i]).collect()));
+            }
+            found.push(relative);
+        }
+        found
+    }
+
+    /// Brings the view up to date after the document changed: the rows,
+    /// the search hits, and the selection.
+    pub(super) fn after_edit(
+        &mut self,
+        registry: &Registry,
+        select: Option<&[usize]>,
+        expansion: Option<(&[usize], Vec<TreePath>)>,
+    ) {
+        if let Some((target, relative)) = expansion {
+            for rel in relative {
+                let path: TreePath = target.iter().copied().chain(rel).collect();
+                if let Some(node) = edit::node_at(&self.doc, &path)
+                    && self.doc.has_children(&node)
+                {
+                    self.expanded.insert(node);
+                }
+            }
+        }
+        if !self.query.is_empty() {
+            let query = self.query.clone();
+            let hits = search::find(registry, &self.doc, &query);
+            self.set_hits(&query, hits);
+        }
+        self.rebuild_rows();
+        let target = select
+            .and_then(|path| edit::node_at(&self.doc, path))
+            .or_else(|| self.doc.root_paths().into_iter().next());
+        match target {
+            Some(node) => self.reveal(node),
+            None => {
+                self.selected = None;
+                self.hex_cursor = 0;
+            }
+        }
+    }
+
+    /// Position of the selected node.
+    pub(super) fn selected_path(&self) -> Option<TreePath> {
+        edit::path_of(&self.doc, self.selected.as_ref()?)
     }
 
     /// Adjusts both scroll positions so that the selection and the hex
@@ -400,23 +468,22 @@ fn keep_visible(scroll: usize, target: usize, height: usize) -> usize {
     }
 }
 
-/// What a choice in a dialog does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PickAction {
-    /// Read the whole file again in this way.
-    Reopen(Candidate),
-    /// Decode the content of a node in this way.
-    Embed(NodePath, Candidate),
-    /// Remove the nested document of a node.
-    Unembed(NodePath),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickItem {
     pub label: String,
     /// Shown dimmed beside the label: how sure detection is.
     pub note: &'static str,
-    action: PickAction,
+    pub(super) action: PickAction,
+}
+
+impl PickItem {
+    pub(super) fn new(label: impl Into<String>, action: PickAction) -> Self {
+        PickItem {
+            label: label.into(),
+            note: "",
+            action,
+        }
+    }
 }
 
 /// A list dialog: "decode as" for a node or for the file.
@@ -442,6 +509,10 @@ pub enum Mode {
         input: String,
     },
     Picker(Picker),
+    /// Typing a value, a file name or a label.
+    Input(Input),
+    /// A yes-or-no question in the status line.
+    Confirm(Confirm),
 }
 
 pub struct App {
@@ -455,6 +526,11 @@ pub struct App {
     /// key.
     pub message: Option<String>,
     pub quit: bool,
+    /// Carries copied text to other programs. In memory unless the binary
+    /// installs the system clipboard.
+    pub clipboard: Box<dyn Clipboard>,
+    /// The last node copied, with its format.
+    pub(super) clip: Option<Clip>,
 }
 
 fn confidence_note(confidence: Confidence) -> &'static str {
@@ -489,6 +565,8 @@ impl App {
             mode: Mode::Normal,
             message: None,
             quit: false,
+            clipboard: Box::new(MemoryClipboard::default()),
+            clip: None,
         }
     }
 
@@ -506,7 +584,7 @@ impl App {
         }
     }
 
-    fn close_active(&mut self) {
+    pub(super) fn close_active(&mut self) {
         if self.active < self.views.len() {
             self.views.remove(self.active);
         }
@@ -535,6 +613,8 @@ impl App {
             Mode::Search { input, origin } => self.search_key(key, input, origin),
             Mode::Goto { input } => self.goto_key(key, input),
             Mode::Picker(picker) => self.picker_key(key, picker),
+            Mode::Input(input) => self.input_key(key, input),
+            Mode::Confirm(confirm) => self.confirm_key(key, confirm),
         }
     }
 
@@ -545,10 +625,13 @@ impl App {
 
         // Keys that do not depend on the focused pane.
         let count = self.views.len();
+        if self.edit_key(key) {
+            return;
+        }
         match key.code {
-            KeyCode::Char('w') if ctrl => self.close_active(),
+            KeyCode::Char('w') if ctrl => self.ask_close(),
             KeyCode::Char(_) if ctrl => {}
-            KeyCode::Char('q') if !alt => self.quit = true,
+            KeyCode::Char('q') if !alt => self.ask_quit(),
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Left if alt && count > 0 => {
                 self.switch_file((self.active + count - 1) % count)
@@ -709,7 +792,7 @@ impl App {
     }
 
     /// `f`: the readings of the whole file.
-    fn open_file_picker(&mut self) {
+    pub(super) fn open_file_picker(&mut self) {
         let Some(view) = self.view() else { return };
         let items = self
             .registry
@@ -794,6 +877,16 @@ impl App {
     }
 
     fn apply(&mut self, action: PickAction) {
+        // Reading the file again starts from what is on disk.
+        if matches!(action, PickAction::Reopen(_)) && self.view().is_some_and(|v| v.doc.dirty) {
+            self.message =
+                Some("the file has unsaved changes; save or undo them first".to_string());
+            return;
+        }
+        let action = match self.apply_edit_action(action) {
+            Some(action) => action,
+            None => return,
+        };
         let App {
             registry,
             views,
@@ -817,6 +910,9 @@ impl App {
                 ));
             }
             PickAction::Embed(path, candidate) => {
+                // Undo addresses nodes by position, and this changes what
+                // is where.
+                view.history.clear();
                 let result = match view.doc.layer_mut(&path.hosts) {
                     Some(layer) => registry.embed(layer, path.id, &candidate, Origin::User, opts),
                     None => Err("the node no longer exists".to_string()),
@@ -846,6 +942,7 @@ impl App {
                 }
             }
             PickAction::Unembed(path) => {
+                view.history.clear();
                 if let Some(layer) = view.doc.layer_mut(&path.hosts) {
                     registry.unembed(layer, path.id);
                 }
@@ -854,6 +951,7 @@ impl App {
                 view.forget_below(&path);
                 self.message = Some("nested decoding removed".to_string());
             }
+            _ => {}
         }
     }
 }

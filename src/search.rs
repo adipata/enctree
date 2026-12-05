@@ -84,7 +84,7 @@ fn byte_hits(doc: &Document, hosts: &Arc<[NodeId]>, pattern: &[u8], out: &mut Ha
         }
         from = at + 1;
     }
-    for (id, node) in doc.nodes.iter() {
+    for (id, node) in doc.live() {
         if let Some(embedded) = &node.embedded {
             let inner: Arc<[NodeId]> = hosts.iter().copied().chain([id]).collect();
             byte_hits(&embedded.doc, &inner, pattern, out);

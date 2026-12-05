@@ -8,7 +8,9 @@
 use crate::core::{
     Confidence, Diagnostic, Document, FormatId, Header, Node, NodeId, Severity, Span, Value,
 };
-use crate::format::{ContentOverrides, DecodeOpts, EmbedSite, Format, encode_flat};
+use crate::format::{
+    ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, encode_flat,
+};
 use crate::wrap;
 
 pub const ID: FormatId = FormatId("pem");
@@ -55,9 +57,37 @@ pub fn block_label(doc: &Document, id: NodeId) -> Option<&str> {
     if node.header != Header::PemBlock {
         return None;
     }
-    let header = doc.buffer.get(node.span.header())?;
+    // Blank lines in front of the block may have been made part of its
+    // header by an edit.
+    let header = doc.buffer.get(node.span.header())?.trim_ascii_start();
     let first = header.split(|&b| b == b'\n').next()?;
     boundary(first, "BEGIN")
+}
+
+pub use crate::wrap::base64::{pem_block as encode_block, pem_label_problem as label_problem};
+
+/// The block with another label on its BEGIN and END lines.
+fn relabel(doc: &Document, id: NodeId, label: &str) -> Option<Vec<u8>> {
+    let old = block_label(doc, id)?;
+    let span = doc.node(id).span;
+    let swap = |part: &[u8], keyword: &str| -> Vec<u8> {
+        let text = String::from_utf8_lossy(part);
+        let from = if old.is_empty() {
+            format!("-----{keyword}-----")
+        } else {
+            format!("-----{keyword} {old}-----")
+        };
+        let to = if label.is_empty() {
+            format!("-----{keyword}-----")
+        } else {
+            format!("-----{keyword} {label}-----")
+        };
+        text.replacen(&from, &to, 1).into_bytes()
+    };
+    let mut out = swap(&doc.buffer[span.header()], "BEGIN");
+    out.extend_from_slice(&doc.buffer[span.content()]);
+    out.extend(swap(&doc.buffer[span.trailer()], "END"));
+    Some(out)
 }
 
 pub fn decode(bytes: &[u8], opts: &DecodeOpts) -> Document {
@@ -288,6 +318,58 @@ impl Format for Pem {
         match block_label(doc, id) {
             Some(label) => vec![("label", crate::core::render::printable(label))],
             None => Vec::new(),
+        }
+    }
+
+    fn editors(&self, doc: &Document, id: NodeId) -> Vec<EditorKind> {
+        match doc.node(id).header {
+            Header::Text => vec![EditorKind::Text],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The "tag" of a block is its label.
+    fn has_tag_editor(&self, doc: &Document, id: NodeId) -> bool {
+        doc.node(id).header == Header::PemBlock
+    }
+
+    fn edit_hint(&self, kind: EditorKind) -> &'static str {
+        match kind {
+            EditorKind::Tag => "the label of the block, e.g. CERTIFICATE",
+            other => other.hint(),
+        }
+    }
+
+    fn edit_text(&self, doc: &Document, id: NodeId, kind: EditorKind) -> String {
+        match kind {
+            EditorKind::Text => String::from_utf8_lossy(doc.content(id)).into_owned(),
+            EditorKind::Tag => block_label(doc, id).unwrap_or_default().to_string(),
+            _ => String::new(),
+        }
+    }
+
+    fn parse_edit(
+        &self,
+        doc: &Document,
+        id: NodeId,
+        kind: EditorKind,
+        text: &str,
+    ) -> Result<Edit, EditError> {
+        match kind {
+            EditorKind::Text => Ok(Edit::Content(text.as_bytes().to_vec())),
+            EditorKind::Tag => {
+                let label = text.trim();
+                if let Some(problem) = label_problem(label) {
+                    return Err(EditError::new(problem));
+                }
+                relabel(doc, id, label)
+                    .map(Edit::Node)
+                    .ok_or_else(|| EditError::new("the block has no BEGIN line"))
+            }
+            _ => Err(EditError::new(format!(
+                "no {} editor for this node",
+                kind.label()
+            ))),
         }
     }
 }
