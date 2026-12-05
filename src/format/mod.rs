@@ -11,6 +11,8 @@ pub mod json;
 #[cfg(feature = "pem")]
 pub mod pem;
 pub mod raw;
+#[cfg(feature = "ttlv")]
+pub mod ttlv;
 
 use std::collections::HashMap;
 
@@ -328,6 +330,12 @@ pub trait Format: Sync {
     /// definite, the comma after what is now the last element of a JSON
     /// array. `None` keeps the bytes there are.
     fn trailer(&self, _doc: &Document, _id: NodeId) -> Option<Vec<u8>> {
+        None
+    }
+    /// The bytes that close a node once its content is `content_len`
+    /// bytes long, where they depend on that length: the padding of a
+    /// TTLV item. `None` keeps the bytes there are.
+    fn closing(&self, _doc: &Document, _id: NodeId, _content_len: usize) -> Option<Vec<u8>> {
         None
     }
     /// The rule set documents of this format are checked against.

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-default = ["ber", "pem", "cbor", "json", "jose", "clipboard", "verify"]
+default = ["ber", "pem", "cbor", "json", "jose", "ttlv", "clipboard", "verify"]
 # Formats compiled into the binary. `raw` and the text wrappers are always
 # present.
 ber = []
@@ -13,6 +13,8 @@ cbor = []
 json = []
 # Compact JWS and JWE: dot-separated base64url segments.
 jose = ["json"]
+# KMIP messages in the TTLV encoding.
+ttlv = []
 # Copy and paste through the system clipboard. Without it, copies stay
 # inside the program.
 clipboard = ["dep:arboard"]

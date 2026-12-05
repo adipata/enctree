@@ -445,34 +445,38 @@ fn spread_canonical(doc: &mut Document, canonical: bool) {
 /// Gives a node without children new content. The new encoding goes to the
 /// end of the buffer until the layer is written out.
 fn set_content(format: &dyn Format, layer: &mut Document, id: NodeId, content: &[u8]) {
-    let (bytes, header) = with_content(format, layer, id, content);
+    let (bytes, header, trailer_len) = with_content(format, layer, id, content);
     layer.nodes[id].header = header;
-    let span = layer.nodes[id].span;
-    let header_len = bytes.len() - content.len() - span.trailer_len;
+    let header_len = bytes.len() - content.len() - trailer_len;
     let offset = layer.buffer.len();
     layer.buffer.extend_from_slice(&bytes);
     layer.nodes[id].span = Span {
         offset,
         header_len,
         content_len: content.len(),
-        trailer_len: span.trailer_len,
+        trailer_len,
     };
 }
 
-/// The encoding of a node with other content, and its header as it is
-/// then.
+/// The encoding of a node with other content, its header as it is then,
+/// and the number of bytes that close it.
 fn with_content(
     format: &dyn Format,
     layer: &Document,
     id: NodeId,
     content: &[u8],
-) -> (Vec<u8>, Header) {
+) -> (Vec<u8>, Header, usize) {
     let span = layer.nodes[id].span;
     let mut bytes = Vec::with_capacity(span.header_len + content.len() + span.trailer_len);
     let header = format.write_header(layer, id, content.len(), &mut bytes);
     bytes.extend_from_slice(content);
-    bytes.extend_from_slice(&layer.buffer[span.trailer()]);
-    (bytes, header)
+    let before = bytes.len();
+    match format.closing(layer, id, content.len()) {
+        Some(closing) => bytes.extend_from_slice(&closing),
+        None => bytes.extend_from_slice(&layer.buffer[span.trailer()]),
+    }
+    let trailer_len = bytes.len() - before;
+    (bytes, header, trailer_len)
 }
 
 fn clear_modified(doc: &mut Document) {
@@ -601,7 +605,7 @@ impl Editor<'_> {
                 if node.value == Value::Container {
                     return Err("the node holds elements, not a value; edit those".to_string());
                 }
-                let (bytes, _) = with_content(self.format(layer)?, layer, path.id, content);
+                let (bytes, ..) = with_content(self.format(layer)?, layer, path.id, content);
                 let (index, parent) = at.split_last().ok_or("no such node")?;
                 self.splice(doc, parent, *index, 1, &bytes, restore)
             }

@@ -11,5 +11,5 @@ pub use diagnostic::{Diagnostic, Severity};
 pub use document::{
     BerHeader, CborHeader, Confidence, Document, Embedded, FormatId, Header, HexLayout, Hint,
     InterpChoice, Interpretation, JsonHeader, JsonKind, Label, LengthForm, Newline, Node, NodePath,
-    Origin, Source, Span, Step, TagClass, TextStyle, Value, Verification, WrapperId,
+    Origin, Source, Span, Step, TagClass, TextStyle, TtlvHeader, Value, Verification, WrapperId,
 };

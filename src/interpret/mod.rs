@@ -15,6 +15,8 @@ pub mod asn1;
 pub mod cose;
 #[cfg(feature = "json")]
 pub mod jose;
+#[cfg(feature = "ttlv")]
+pub mod kmip;
 #[cfg(feature = "ber")]
 pub mod schema;
 
@@ -136,6 +138,8 @@ pub fn builtin() -> Vec<Box<dyn Interpreter>> {
         Box::new(jose::Jose),
         #[cfg(feature = "jose")]
         Box::new(jose::Compact),
+        #[cfg(feature = "ttlv")]
+        Box::new(kmip::Kmip),
     ]
 }
 
