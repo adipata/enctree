@@ -55,6 +55,9 @@ pub struct EmbedSite {
     /// On whose word the document is attached. A [`Origin::Suggested`]
     /// site is a guess and is dropped unless the content parses cleanly.
     pub origin: Origin,
+    /// What the nested document is, where the host knows: the kind an
+    /// interpreter reads it as, e.g. `Certificate` under `x5chain`.
+    pub kind: Option<&'static str>,
 }
 
 impl EmbedSite {
@@ -65,6 +68,7 @@ impl EmbedSite {
             wrapper: None,
             format: None,
             origin: Origin::Suggested,
+            kind: None,
         }
     }
 }

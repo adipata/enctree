@@ -9,6 +9,7 @@
 pub mod core;
 pub mod edit;
 pub mod format;
+pub mod interpret;
 pub mod oid;
 pub mod registry;
 pub mod search;

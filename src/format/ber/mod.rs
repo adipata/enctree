@@ -11,6 +11,7 @@ mod encode;
 mod value;
 
 pub use decode::decode;
+pub use value::decode_primitive;
 pub use encode::{encode, identifier_len, write_header, write_identifier, write_length};
 
 use crate::core::{

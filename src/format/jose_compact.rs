@@ -154,6 +154,7 @@ impl Format for JoseCompact {
                 wrapper: Some(URL_ID),
                 format: Some(json::ID),
                 origin: Origin::Wrapper,
+                kind: None,
             })
             .collect()
     }
@@ -176,10 +177,7 @@ impl Format for JoseCompact {
             .iter()
             .zip(segment_names(count))
             .map(|(&id, name)| {
-                let label = Label {
-                    name: name.to_string(),
-                    description: Some(format!("{kind} {name}")),
-                };
+                let label = Label::described(*name, format!("{kind} {name}"));
                 (id, label)
             })
             .collect()

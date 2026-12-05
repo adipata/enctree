@@ -724,11 +724,12 @@ impl Format for Json {
     /// and in the JSON serialisations of JWS and JWE the `protected`
     /// header and a JSON `payload` (base64url).
     fn embed_sites(&self, doc: &Document) -> Vec<EmbedSite> {
-        let site = |node: NodeId, wrapper, format| EmbedSite {
+        let site = |node: NodeId, wrapper, format: FormatId| EmbedSite {
             node,
             wrapper: Some(wrapper),
             format: Some(format),
             origin: Origin::Interpreter,
+            kind: (format.0 == "ber").then_some("Certificate"),
         };
         // Text with escapes is not what the string stands for.
         let plain = |id: NodeId| {
@@ -1015,10 +1016,7 @@ impl Format for Json {
                 let name = printable(&key(doc, id)?);
                 Some((
                     id,
-                    Label {
-                        name,
-                        description: None,
-                    },
+                    Label::new(name),
                 ))
             })
             .collect()
