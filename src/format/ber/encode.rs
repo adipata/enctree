@@ -38,7 +38,15 @@ fn encode_node(
     };
 
     if fresh || content.len() != span.content_len {
-        write_header(&header, content.len(), out);
+        // The identifier octets are kept as they are: a tag number written
+        // in more octets than it needs is not something the decoded
+        // fields record.
+        let old = &doc.buffer[span.header()];
+        match identifier_len(old) {
+            0 => write_identifier(&header, out),
+            n => out.extend_from_slice(&old[..n]),
+        }
+        write_length(&header, content.len(), out);
     } else {
         out.extend_from_slice(&doc.buffer[span.header()]);
     }
