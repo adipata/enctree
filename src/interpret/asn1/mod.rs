@@ -4,7 +4,10 @@
 mod cms;
 mod pkcs;
 mod rules;
+mod user;
 pub mod x509;
+
+pub use user::user;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;

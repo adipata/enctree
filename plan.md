@@ -177,8 +177,26 @@ For ASN.1 this means loading real module files (the notation used in RFCs), limi
 notation: type assignments, SEQUENCE / SET / CHOICE, OPTIONAL and DEFAULT, tagging (including module
 tagging defaults), simple constraints and imports between modules. Information object classes and
 parameterised types are out of scope; fields whose type depends on an OID fall back to heuristic
-nested decoding. Whether `rasn-compiler` can supply the module parser is to be evaluated before
-writing one. CDDL and `.proto` files follow the same route.
+nested decoding. CDDL and `.proto` files follow the same route.
+
+As built (M7): schemas are given with `--schema FILE` (repeatable) or put in `schemas/` in the
+configuration directory, and compiled at start; `--check-schemas` prints what they define and what
+was skipped. Their types are offered under `f` beside the built-in kinds and are proposed for a
+document that fits one.
+
+- *ASN.1.* The module parser is written in the project (`src/interpret/user/asn1.rs`).
+  `rasn-compiler` was tried: it reads the 1988 notation, but it rejects a whole module at the first
+  construct it does not know (an information object class was enough), where a debugging tool
+  should skip one definition and say so; and its parsed form is only reachable by implementing a
+  code-generation backend against a 0.x API. The parser here passes over the text around a
+  module, so an RFC can be loaded as it is. Types are held as `Module.Type`; a reference no loaded
+  module defines resolves to the built-in table of that name (a user module can use the built-in
+  `AlgorithmIdentifier` or `Certificate`). The tables gained tags of every class, SET with fields,
+  and value and size constraints. Values of object identifiers add names to the OID registry.
+- *CDDL.* CBOR has no schema tables, so CDDL has its own matcher (`src/interpret/user/cddl.rs`): it
+  names nodes after rules and member keys, opens byte strings marked `.cbor`, and reports what does
+  not fit. The first rule of a file is what the file describes. `.regexp`, `.bits` and other
+  controls beyond size and comparison are accepted without being checked.
 
 Without an interpreter, the generic decoder still offers nested decoding heuristically: if the
 content of an OCTET STRING or BIT STRING parses cleanly, the node is marked expandable as a
@@ -407,4 +425,5 @@ between two documents; key map and theme configuration; mouse support.
    still fits; canonical form is applied only on request (section 3.3).
 3. **Signed content.** Editable without a lock; the signature node is flagged as no longer matching
    (section 3.3).
-4. **User schemas.** Deferred to M7; real ASN.1 module files, basic notation only (section 3.4).
+4. **User schemas.** Real ASN.1 module files, basic notation only, and CDDL; parsed in the project,
+   not with `rasn-compiler` (section 3.4).

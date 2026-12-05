@@ -23,6 +23,30 @@ struct Args {
     /// configuration directory is read when it exists.
     #[arg(long, value_name = "FILE")]
     oids: Option<PathBuf>,
+
+    /// A schema of your own to read documents with: an ASN.1 module file
+    /// (basic notation, as in the RFCs) for BER and DER, or a CDDL file
+    /// (`.cddl`) for CBOR. May be given several times; ASN.1 modules can
+    /// import from each other. The types appear under `f`, and a document
+    /// that fits one is read as it. The `.asn`, `.asn1` and `.cddl` files
+    /// in `schemas` in the `enctree` configuration directory are loaded
+    /// as well.
+    #[arg(long, value_name = "FILE")]
+    schema: Vec<PathBuf>,
+
+    /// Print what the schemas define and what in them could not be read,
+    /// and exit.
+    #[arg(long)]
+    check_schemas: bool,
+}
+
+/// Compiles the user's schemas: those of the configuration directory,
+/// then those named on the command line.
+fn load_schemas(chosen: &[PathBuf]) -> Result<enctree::interpret::user::Schemas> {
+    use enctree::interpret::user;
+    let mut paths = user::default_dir().map_or_else(Vec::new, |dir| user::files_in(&dir));
+    paths.extend(chosen.iter().cloned());
+    user::load(&paths).map_err(anyhow::Error::msg)
 }
 
 /// Adds the user's object identifier names to the registry.
@@ -46,7 +70,26 @@ fn load_oids(chosen: Option<&PathBuf>) -> Result<()> {
 fn main() -> Result<()> {
     let args = Args::parse();
     load_oids(args.oids.as_ref())?;
-    let registry = Registry::builtin();
+    let schemas = load_schemas(&args.schema)?;
+    if args.check_schemas {
+        if schemas.summary.is_empty() {
+            println!("no schemas");
+        }
+        schemas.summary.iter().for_each(|line| println!("{line}"));
+        for interpreter in &schemas.interpreters {
+            for kind in interpreter.kinds() {
+                println!("  {}", kind.name);
+            }
+        }
+        schemas
+            .warnings
+            .iter()
+            .for_each(|line| println!("warning: {line}"));
+        return Ok(());
+    }
+    let schema_warnings = schemas.warnings.len();
+    let mut registry = Registry::builtin();
+    registry.add_interpreters(schemas.interpreters);
     let opts = DecodeOpts::default();
 
     let mut docs = Vec::new();
@@ -66,8 +109,12 @@ fn main() -> Result<()> {
         docs.push(registry.new_document(format));
     }
 
-    #[cfg_attr(not(feature = "clipboard"), allow(unused_mut))]
     let mut app = App::new(registry, docs);
+    if schema_warnings > 0 {
+        app.message = Some(format!(
+            "schemas: {schema_warnings} warnings; run with --check-schemas to see them"
+        ));
+    }
     #[cfg(feature = "clipboard")]
     {
         app.clipboard = Box::new(tui::clipboard::SystemClipboard::default());

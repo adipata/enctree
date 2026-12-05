@@ -17,6 +17,7 @@ pub mod cose;
 pub mod jose;
 #[cfg(feature = "ber")]
 pub mod schema;
+pub mod user;
 
 use std::hash::{Hash, Hasher};
 

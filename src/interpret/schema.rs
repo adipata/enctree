@@ -39,14 +39,16 @@ pub enum Ty {
     /// Any of the character string types.
     Text,
     Seq(Vec<Field>),
+    /// A SET of fields: as a SEQUENCE, in any order.
+    Set(Vec<Field>),
     SeqOf(Box<Ty>),
     SetOf(Box<Ty>),
     /// One of several types; the names are those of the alternatives.
     Choice(Vec<Field>),
     /// A type of the schema by name.
     Ref(&'static str),
-    Explicit(u64, Box<Ty>),
-    Implicit(u64, Box<Ty>),
+    Explicit(Tag, Box<Ty>),
+    Implicit(Tag, Box<Ty>),
     /// A type chosen by the object identifier in the field `by` of the
     /// SEQUENCE around it (`ANY DEFINED BY`). Where `by` is itself a
     /// SEQUENCE, its first element is the identifier: an
@@ -63,6 +65,99 @@ pub enum Ty {
     Bits(&'static [&'static str]),
     /// A number whose values have names.
     Named(Box<Ty>, ValueNames),
+    /// A type whose values, or whose sizes, are limited to some ranges.
+    Limit(Box<Ty>, Limits),
+}
+
+/// The class and number of a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tag {
+    pub class: TagClass,
+    pub number: u64,
+}
+
+impl Tag {
+    pub fn context(number: u64) -> Self {
+        Tag {
+            class: TagClass::ContextSpecific,
+            number,
+        }
+    }
+
+    /// `[0]`, `[APPLICATION 1]`.
+    fn text(&self) -> String {
+        let class = match self.class {
+            TagClass::Universal => "UNIVERSAL ",
+            TagClass::Application => "APPLICATION ",
+            TagClass::ContextSpecific => "",
+            TagClass::Private => "PRIVATE ",
+        };
+        format!("[{class}{}]", self.number)
+    }
+
+    /// The identifier octets.
+    fn octets(&self, constructed: bool) -> Vec<u8> {
+        let class = match self.class {
+            TagClass::Universal => 0x00,
+            TagClass::Application => 0x40,
+            TagClass::ContextSpecific => 0x80,
+            TagClass::Private => 0xc0,
+        };
+        let first = class | if constructed { 0x20 } else { 0 };
+        if self.number < 31 {
+            return vec![first | self.number as u8];
+        }
+        let mut rest = vec![(self.number & 0x7f) as u8];
+        let mut number = self.number >> 7;
+        while number > 0 {
+            rest.push((number & 0x7f) as u8 | 0x80);
+            number >>= 7;
+        }
+        rest.push(first | 0x1f);
+        rest.reverse();
+        rest
+    }
+}
+
+/// The ranges a value, or the size of one, must lie in. A bound that is
+/// absent is MIN or MAX.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Limits {
+    /// Whether the ranges are about the size: the octets of an OCTET
+    /// STRING, the bits of a BIT STRING, the characters of a string, the
+    /// elements of a SEQUENCE OF or SET OF.
+    pub size: bool,
+    pub ranges: Vec<(Option<i128>, Option<i128>)>,
+}
+
+impl Limits {
+    fn allow(&self, n: i128) -> bool {
+        self.ranges
+            .iter()
+            .any(|(low, high)| low.is_none_or(|l| l <= n) && high.is_none_or(|h| n <= h))
+    }
+
+    fn text(&self) -> String {
+        let bound = |b: &Option<i128>, open: &str| b.map_or(open.to_string(), |n| n.to_string());
+        let ranges: Vec<String> = self
+            .ranges
+            .iter()
+            .map(|(low, high)| {
+                if low.is_some() && low == high {
+                    bound(low, "")
+                } else {
+                    format!("{}..{}", bound(low, "MIN"), bound(high, "MAX"))
+                }
+            })
+            .collect();
+        ranges.join(" | ")
+    }
+}
+
+/// The part of a type name after the module it is from: user schemas
+/// hold their types as `Module.Type`.
+pub fn short(name: &str) -> &str {
+    name.rsplit_once('.').map_or(name, |(_, n)| n)
 }
 
 #[derive(Debug)]
@@ -128,11 +223,11 @@ pub fn ref_(name: &'static str) -> Ty {
 }
 
 pub fn explicit(number: u64, ty: Ty) -> Ty {
-    Ty::Explicit(number, Box::new(ty))
+    Ty::Explicit(Tag::context(number), Box::new(ty))
 }
 
 pub fn implicit(number: u64, ty: Ty) -> Ty {
-    Ty::Implicit(number, Box::new(ty))
+    Ty::Implicit(Tag::context(number), Box::new(ty))
 }
 
 pub fn open(by: &'static str, table: Table) -> Ty {
@@ -159,9 +254,20 @@ pub fn named(ty: Ty, values: ValueNames) -> Ty {
 #[derive(Debug, Default)]
 pub struct Schema {
     types: HashMap<&'static str, Ty>,
+    /// Where the names this schema does not define are looked up: a
+    /// user schema stands on the built-in one.
+    parent: Option<&'static Schema>,
 }
 
 impl Schema {
+    /// An empty schema whose references may lead into `parent`.
+    pub fn over(parent: &'static Schema) -> Self {
+        Schema {
+            types: HashMap::new(),
+            parent: Some(parent),
+        }
+    }
+
     pub fn define(&mut self, name: &'static str, ty: Ty) {
         let replaced = self.types.insert(name, ty);
         debug_assert!(replaced.is_none(), "{name} is defined twice");
@@ -169,40 +275,75 @@ impl Schema {
 
     /// A type and its name as the schema holds it.
     pub fn get(&self, name: &str) -> Option<(&'static str, &Ty)> {
-        self.types.get_key_value(name).map(|(k, v)| (*k, v))
+        match self.types.get_key_value(name) {
+            Some((k, v)) => Some((*k, v)),
+            None => self.parent?.get(name),
+        }
+    }
+
+    /// Whether this schema itself, not the one it stands on, defines a
+    /// type.
+    pub fn defines(&self, name: &str) -> bool {
+        self.types.contains_key(name)
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.types.keys().copied()
     }
 
+    fn refs(ty: &Ty, out: &mut Vec<&'static str>) {
+        match ty {
+            Ty::Ref(name) => out.push(name),
+            Ty::Seq(fields) | Ty::Set(fields) | Ty::Choice(fields) => {
+                fields.iter().for_each(|f| Self::refs(&f.ty, out));
+            }
+            Ty::SeqOf(t)
+            | Ty::SetOf(t)
+            | Ty::Explicit(_, t)
+            | Ty::Implicit(_, t)
+            | Ty::Octets(t)
+            | Ty::BitsOf(t)
+            | Ty::Named(t, _)
+            | Ty::Limit(t, _) => Self::refs(t, out),
+            _ => {}
+        }
+    }
+
     /// Every reference in the schema leads somewhere.
     pub fn dangling(&self) -> Vec<&'static str> {
-        fn refs(ty: &Ty, out: &mut Vec<&'static str>) {
-            match ty {
-                Ty::Ref(name) => out.push(name),
-                Ty::Seq(fields) | Ty::Choice(fields) => {
-                    fields.iter().for_each(|f| refs(&f.ty, out));
-                }
-                Ty::SeqOf(t)
-                | Ty::SetOf(t)
-                | Ty::Explicit(_, t)
-                | Ty::Implicit(_, t)
-                | Ty::Octets(t)
-                | Ty::BitsOf(t)
-                | Ty::Named(t, _) => refs(t, out),
-                _ => {}
-            }
-        }
         let mut all = Vec::new();
-        self.types.values().for_each(|ty| refs(ty, &mut all));
-        all.retain(|name| !self.types.contains_key(name));
+        self.types.values().for_each(|ty| Self::refs(ty, &mut all));
+        all.retain(|name| self.get(name).is_none());
         all
+    }
+
+    /// The types no other type of this schema refers to: what a file is
+    /// likely to hold.
+    pub fn unreferenced(&self) -> Vec<&'static str> {
+        let mut used = Vec::new();
+        for (name, ty) in &self.types {
+            let mut found = Vec::new();
+            Self::refs(ty, &mut found);
+            used.extend(found.into_iter().filter(|r| r != name));
+        }
+        let mut names: Vec<&'static str> =
+            self.names().filter(|name| !used.contains(name)).collect();
+        names.sort_unstable();
+        names
     }
 
     /// A minimal encoding of a type: its required fields, with the
     /// simplest values.
     pub fn skeleton(&self, ty: &Ty) -> Vec<u8> {
+        self.skeleton_at(ty, 0)
+    }
+
+    /// A type of a user schema may hold itself; `depth` ends that.
+    fn skeleton_at(&self, ty: &Ty, depth: usize) -> Vec<u8> {
+        if depth > 24 {
+            return tlv(0x05, &[]);
+        }
+        let depth = depth + 1;
         match ty {
             Ty::Any | Ty::Open { .. } => tlv(0x05, &[]),
             Ty::Prim(n) => match n {
@@ -213,32 +354,46 @@ impl Schema {
                 _ => tlv(*n as u8, &[]),
             },
             Ty::Text => tlv(0x0c, &[]),
-            Ty::Seq(fields) => {
+            Ty::Seq(fields) | Ty::Set(fields) => {
                 let content: Vec<u8> = fields
                     .iter()
                     .filter(|f| !f.optional)
-                    .flat_map(|f| self.skeleton(&f.ty))
+                    .flat_map(|f| self.skeleton_at(&f.ty, depth))
                     .collect();
-                tlv(0x30, &content)
+                tlv(if matches!(ty, Ty::Seq(_)) { 0x30 } else { 0x31 }, &content)
             }
             Ty::SeqOf(_) => tlv(0x30, &[]),
             Ty::SetOf(_) => tlv(0x31, &[]),
             Ty::Choice(alternatives) => alternatives
                 .first()
-                .map_or_else(|| tlv(0x05, &[]), |a| self.skeleton(&a.ty)),
+                .map_or_else(|| tlv(0x05, &[]), |a| self.skeleton_at(&a.ty, depth)),
             Ty::Ref(name) => match self.get(name) {
-                Some((_, ty)) => self.skeleton(ty),
+                Some((_, ty)) => self.skeleton_at(ty, depth),
                 None => tlv(0x05, &[]),
             },
-            Ty::Explicit(n, inner) => tlv(0xa0 | (*n as u8 & 0x1f), &self.skeleton(inner)),
-            Ty::Implicit(n, inner) => {
-                let mut bytes = self.skeleton(inner);
-                bytes[0] = 0x80 | (bytes[0] & 0x20) | (*n as u8 & 0x1f);
-                bytes
+            Ty::Explicit(tag, inner) => {
+                let content = self.skeleton_at(inner, depth);
+                let mut out = tag.octets(true);
+                out.extend_from_slice(&tlv(0, &content)[1..]);
+                out
+            }
+            Ty::Implicit(tag, inner) => {
+                let bytes = self.skeleton_at(inner, depth);
+                // The identifier of the inner type gives way to the tag.
+                let old = match bytes.first() {
+                    Some(first) if first & 0x1f == 0x1f => {
+                        2 + bytes[1..].iter().take_while(|b| *b & 0x80 != 0).count()
+                    }
+                    _ => 1,
+                };
+                let constructed = bytes.first().is_some_and(|b| b & 0x20 != 0);
+                let mut out = tag.octets(constructed);
+                out.extend_from_slice(bytes.get(old..).unwrap_or(&[]));
+                out
             }
             Ty::Octets(_) => tlv(0x04, &[]),
             Ty::BitsOf(_) | Ty::Bits(_) => tlv(0x03, &[0]),
-            Ty::Named(inner, _) => self.skeleton(inner),
+            Ty::Named(inner, _) | Ty::Limit(inner, _) => self.skeleton_at(inner, depth),
         }
     }
 }
@@ -297,6 +452,9 @@ pub struct Matcher<'a> {
     pub bits: Vec<(NodeId, &'static [&'static str])>,
     pub values: Vec<(NodeId, ValueNames)>,
     pub missing: Vec<Missing>,
+    /// How deep the walk is: a type of a user schema may hold itself
+    /// without a node in between.
+    depth: usize,
 }
 
 /// The fields matched so far in the SEQUENCE around a node.
@@ -315,6 +473,7 @@ impl<'a> Matcher<'a> {
             bits: Vec::new(),
             values: Vec::new(),
             missing: Vec::new(),
+            depth: 0,
         }
     }
 
@@ -368,6 +527,7 @@ impl<'a> Matcher<'a> {
         if self.strict {
             return;
         }
+        let type_name = type_name.map(short);
         match self.labels.get_mut(&id) {
             None => {
                 let Some(name) = field.or(type_name) else {
@@ -396,23 +556,35 @@ impl<'a> Matcher<'a> {
 
     /// Whether the tag of a node is the one a type has.
     fn tag_fits(&self, ty: &'static Ty, h: &BerHeader) -> bool {
+        self.tag_fits_at(ty, h, 0)
+    }
+
+    /// A type of a user schema may be a choice of itself; `depth` ends
+    /// that.
+    fn tag_fits_at(&self, ty: &'static Ty, h: &BerHeader, depth: usize) -> bool {
+        if depth > 64 {
+            return false;
+        }
+        let depth = depth + 1;
         let universal = |number: u64| h.class == TagClass::Universal && h.number == number;
-        let context = |number: u64| h.class == TagClass::ContextSpecific && h.number == number;
+        let tagged = |tag: &Tag| h.class == tag.class && h.number == tag.number;
         match ty {
             Ty::Any | Ty::Open { .. } => true,
             Ty::Prim(n) => universal(*n),
             Ty::Text => h.class == TagClass::Universal && STRING_TAGS.contains(&h.number),
             Ty::Seq(_) | Ty::SeqOf(_) => universal(16) && h.constructed,
-            Ty::SetOf(_) => universal(17) && h.constructed,
-            Ty::Choice(alternatives) => alternatives.iter().any(|a| self.tag_fits(&a.ty, h)),
+            Ty::Set(_) | Ty::SetOf(_) => universal(17) && h.constructed,
+            Ty::Choice(alternatives) => alternatives
+                .iter()
+                .any(|a| self.tag_fits_at(&a.ty, h, depth)),
             Ty::Ref(_) => self
                 .peel(ty)
-                .is_some_and(|(inner, _)| self.tag_fits(inner, h)),
-            Ty::Explicit(n, _) => context(*n) && h.constructed,
-            Ty::Implicit(n, _) => context(*n),
+                .is_some_and(|(inner, _)| self.tag_fits_at(inner, h, depth)),
+            Ty::Explicit(tag, _) => tagged(tag) && h.constructed,
+            Ty::Implicit(tag, _) => tagged(tag),
             Ty::Octets(_) => universal(4),
             Ty::BitsOf(_) | Ty::Bits(_) => universal(3),
-            Ty::Named(inner, _) => self.tag_fits(inner, h),
+            Ty::Named(inner, _) | Ty::Limit(inner, _) => self.tag_fits_at(inner, h, depth),
         }
     }
 
@@ -427,21 +599,21 @@ impl<'a> Matcher<'a> {
             Ty::Prim(n) => ber::universal_name(*n).unwrap_or("?").to_string(),
             Ty::Text => "a character string".to_string(),
             Ty::Seq(_) | Ty::SeqOf(_) => "SEQUENCE".to_string(),
-            Ty::SetOf(_) => "SET".to_string(),
+            Ty::Set(_) | Ty::SetOf(_) => "SET".to_string(),
             Ty::Choice(alternatives) => {
                 let names: Vec<&str> = alternatives.iter().map(|a| a.name).collect();
                 format!("one of {}", names.join(", "))
             }
             Ty::Ref(name) => match self.peel(ty) {
                 Some((inner, _)) if !matches!(inner, Ty::Choice(_)) => {
-                    format!("{name} ({})", self.describe(inner))
+                    format!("{} ({})", short(name), self.describe(inner))
                 }
-                _ => name.to_string(),
+                _ => short(name).to_string(),
             },
-            Ty::Explicit(n, _) | Ty::Implicit(n, _) => format!("[{n}]"),
+            Ty::Explicit(tag, _) | Ty::Implicit(tag, _) => tag.text(),
             Ty::Octets(_) => "OCTET STRING".to_string(),
             Ty::BitsOf(_) | Ty::Bits(_) => "BIT STRING".to_string(),
-            Ty::Named(inner, _) => self.describe(inner),
+            Ty::Named(inner, _) | Ty::Limit(inner, _) => self.describe(inner),
         }
     }
 
@@ -479,9 +651,25 @@ impl<'a> Matcher<'a> {
         implicit: bool,
         scope: &Scope,
     ) {
-        if self.failed() {
+        // Deeper than any document nests, whatever the types between
+        // its nodes.
+        if self.failed() || self.depth > 640 {
             return;
         }
+        self.depth += 1;
+        self.walk_at(ty, type_name, id, field, implicit, scope);
+        self.depth -= 1;
+    }
+
+    fn walk_at(
+        &mut self,
+        ty: &'static Ty,
+        type_name: Option<&'static str>,
+        id: NodeId,
+        field: Option<&'static str>,
+        implicit: bool,
+        scope: &Scope,
+    ) {
         let Some((ty, peeled)) = self.peel(ty) else {
             return;
         };
@@ -530,6 +718,7 @@ impl<'a> Matcher<'a> {
                 }
                 self.seq(fields, type_name, id);
             }
+            Ty::Set(fields) => self.set(fields, type_name, id),
             Ty::SeqOf(inner) | Ty::SetOf(inner) => {
                 for &child in &node.children {
                     self.walk(inner, None, child, None, false, scope);
@@ -542,7 +731,7 @@ impl<'a> Matcher<'a> {
                     // by the alternative it took.
                     if field.is_none()
                         && let Some(label) = self.labels.get_mut(&id)
-                        && Some(label.name.as_str()) == type_name
+                        && Some(label.name.as_str()) == type_name.map(short)
                     {
                         label.description = Some(std::mem::replace(
                             &mut label.name,
@@ -606,6 +795,10 @@ impl<'a> Matcher<'a> {
                     );
                 }
             }
+            Ty::Limit(inner, limits) => {
+                self.walk(inner, None, id, field, implicit, scope);
+                self.limit(id, limits, implicit);
+            }
             Ty::Named(inner, values) => {
                 self.walk(inner, None, id, field, implicit, scope);
                 self.values.push((id, values));
@@ -661,9 +854,87 @@ impl<'a> Matcher<'a> {
             }
         }
         for &extra in &children[next..] {
-            let place = type_name.map_or(String::new(), |t| format!(" in {t}"));
+            let place = type_name.map_or(String::new(), |t| format!(" in {}", short(t)));
             self.problems
                 .push((extra, format!("not expected here{place}")));
+        }
+    }
+
+    /// The fields of a SET: each element is the first field not yet
+    /// seen that its tag fits.
+    fn set(&mut self, fields: &'static [Field], type_name: Option<&'static str>, id: NodeId) {
+        let children = &self.doc.node(id).children;
+        let mut seen = vec![false; fields.len()];
+        let mut scope = Vec::with_capacity(fields.len());
+        for &child in children {
+            let found = fields
+                .iter()
+                .enumerate()
+                .find(|(i, field)| !seen[*i] && self.accepts(&field.ty, child));
+            match found {
+                Some((i, field)) => {
+                    seen[i] = true;
+                    scope.push((field.name, child));
+                    self.walk(&field.ty, None, child, Some(field.name), false, &scope);
+                }
+                None => {
+                    let place = type_name.map_or(String::new(), |t| format!(" in {}", short(t)));
+                    self.problems
+                        .push((child, format!("not expected here{place}")));
+                }
+            }
+            if self.failed() {
+                return;
+            }
+        }
+        for (field, _) in fields.iter().zip(seen).filter(|(_, seen)| !seen) {
+            if !field.optional {
+                self.problems
+                    .push((id, format!("{} is missing", field.name)));
+            }
+            if !self.strict {
+                self.missing.push(Missing {
+                    parent: id,
+                    index: children.len(),
+                    name: field.name,
+                    bytes: self.schema.skeleton(&field.ty),
+                });
+            }
+        }
+    }
+
+    /// Checks a value, or its size, against the ranges of a constraint.
+    fn limit(&mut self, id: NodeId, limits: &Limits, implicit: bool) {
+        let node = self.doc.node(id);
+        let content = self.doc.content(id);
+        let measured = if limits.size {
+            match &node.value {
+                Value::Container => Some(node.children.len() as i128),
+                Value::Text(text) => Some(text.chars().count() as i128),
+                Value::BitString { unused_bits } => {
+                    Some((content.len() as i128 - 1).max(0) * 8 - i128::from(*unused_bits))
+                }
+                // Under an implicit tag the content is all there is to
+                // go by: its octets.
+                _ => Some(content.len() as i128),
+            }
+        } else {
+            let number = match &node.value {
+                Value::Int(n) => Some(n.clone()),
+                _ if implicit && node.children.is_empty() => match self.value_as(id, 2) {
+                    Value::Int(n) => Some(n),
+                    _ => None,
+                },
+                _ => None,
+            };
+            number.and_then(|n| i128::try_from(n).ok())
+        };
+        if let Some(n) = measured
+            && !limits.allow(n)
+        {
+            let what = if limits.size { "size" } else { "value" };
+            self.problems
+                .push((id, format!("{what} {n} is outside {}", limits.text())));
         }
     }
 }
