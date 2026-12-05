@@ -177,12 +177,12 @@ pub(crate) fn cbor_header(doc: &Document, id: NodeId) -> Option<CborHeader> {
     }
 }
 
-fn is_major(doc: &Document, id: NodeId, major: u8) -> bool {
+pub(crate) fn is_major(doc: &Document, id: NodeId, major: u8) -> bool {
     cbor_header(doc, id).is_some_and(|h| h.major == major)
 }
 
 /// A byte string of definite length that decoded without errors.
-fn is_bstr(doc: &Document, id: NodeId) -> bool {
+pub(crate) fn is_bstr(doc: &Document, id: NodeId) -> bool {
     cbor_header(doc, id).is_some_and(|h| h.major == 2 && !h.indefinite())
         && doc.node(id).max_severity() < Some(Severity::Error)
 }
@@ -214,7 +214,7 @@ fn cose_parts(tag: u64) -> Option<(&'static str, &'static [&'static str])> {
 
 /// Whether an array starts the way every COSE structure does: a byte
 /// string (the protected header) and a map (the unprotected one).
-fn cose_shaped(doc: &Document, id: NodeId) -> bool {
+pub(crate) fn cose_shaped(doc: &Document, id: NodeId) -> bool {
     let node = doc.node(id);
     is_major(doc, id, 4)
         && node.children.len() >= 3
@@ -280,6 +280,11 @@ impl Format for Cbor {
             wrapper: None,
             format: Some(format),
             origin: Origin::Interpreter,
+            kind: Some(if format == ID {
+                "COSE header"
+            } else {
+                "Certificate"
+            }),
         };
         let mut sites = Vec::new();
         let mut taken = std::collections::HashSet::new();
@@ -496,10 +501,7 @@ impl Format for Cbor {
     /// The parts of COSE messages. A tagged message is named in full; an
     /// untagged array of the same shape only as far as the shape tells.
     fn annotate(&self, doc: &Document) -> Vec<(NodeId, Label)> {
-        let label = |name: &str, description: String| Label {
-            name: name.to_string(),
-            description: Some(description),
-        };
+        let label = |name: &str, description: String| Label::described(name, description);
         let mut labels = Vec::new();
         let mut named = std::collections::HashSet::new();
         let mut parts =

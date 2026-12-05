@@ -3,6 +3,7 @@
 pub mod app;
 pub mod clipboard;
 pub mod editing;
+mod semantic;
 pub mod ui;
 
 use std::io;

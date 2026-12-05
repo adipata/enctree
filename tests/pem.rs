@@ -117,8 +117,10 @@ fn extensions_are_suggested_as_nested_encodings() {
     let mut suggested = 0;
     let mut clean = true;
     doc.walk(|_, _, node| {
+        // Read as certificates, the nested encodings are known from the
+        // schema; a guess is left only where it says nothing.
         if let Some(e) = &node.embedded
-            && e.origin == Origin::Suggested
+            && matches!(e.origin, Origin::Suggested | Origin::Interpreter)
         {
             suggested += 1;
             clean &= e.doc.count(Severity::Error) == 0 && e.steps.is_empty();

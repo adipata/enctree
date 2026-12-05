@@ -28,8 +28,24 @@ fn main() {
                 Some(e) => format!("  -> {}", registry.describe_embedded(e)),
                 None => String::new(),
             };
+            let name = node
+                .label
+                .as_ref()
+                .map_or(String::new(), |l| format!("{}  ", l.name));
+            let meaning = node
+                .label
+                .as_ref()
+                .and_then(|l| l.meaning.as_ref())
+                .map_or(String::new(), |m| format!("  ({m})"));
+            let kind = layer
+                .interp
+                .active
+                .iter()
+                .find(|(root, _)| *root == p.id)
+                .and_then(|(_, kind)| registry.kind_name(layer.format, kind))
+                .map_or(String::new(), |k| format!("  [{k}]"));
             println!(
-                "{}{}  {}{nested}",
+                "{}{name}{}  {}{meaning}{nested}{kind}",
                 "  ".repeat(depth + 1),
                 registry.type_name(layer, p.id),
                 layer.value_summary(p.id)

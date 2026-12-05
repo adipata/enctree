@@ -556,11 +556,11 @@ fn cose_sign1_is_recognised() {
             "  array",
             "    protected: bstr A10126 -> CBOR",
             "      map",
-            "        entry 1: -7",
+            "        alg: entry 1: -7",
             "          uint 1",
             "          nint -7",
             "    unprotected: map",
-            "      entry 4: h'3131'",
+            "      kid: entry 4: h'3131'",
             "        uint 4",
             "        bstr 3131",
             "    payload: bstr 546869732069732074686520636F6E74…",
@@ -603,10 +603,10 @@ fn x5chain_opens_as_a_certificate() {
     let tree = f.tree(&doc);
     let at = tree
         .iter()
-        .position(|l| l.trim_start().starts_with("entry 33: h'308201e5"))
+        .position(|l| l.trim_start().starts_with("x5chain: entry 33: h'308201e5"))
         .expect("the x5chain entry");
     assert!(tree[at + 2].contains("-> BER"), "{}", tree[at + 2]);
-    assert_eq!(tree[at + 3].trim_start(), "SEQUENCE");
+    assert_eq!(tree[at + 3].trim_start(), "Certificate: SEQUENCE");
     assert!(tree.iter().any(|l| l.contains("2.5.4.3  commonName")));
     // The certificate is there on the format's word, not as a guess.
     let holder = edit::node_at(&doc, &f.find(&doc, "bstr 308201E5")).unwrap();
@@ -848,7 +848,7 @@ fn jws_json_serialisation_is_recognised() {
         .position(|l| l.starts_with("    x5c: array"))
         .unwrap();
     assert!(tree[x5c + 1].ends_with("-> BER via Base64"));
-    assert_eq!(tree[x5c + 2].trim_start(), "SEQUENCE");
+    assert_eq!(tree[x5c + 2].trim_start(), "Certificate: SEQUENCE");
 
     // An edit in the protected header is written back as base64url
     // without padding.
@@ -870,7 +870,7 @@ fn jws_json_serialisation_is_recognised() {
         f.tree(&doc)[2..],
         [
             "    string MAMCAQU= -> BER via Base64",
-            "      SEQUENCE",
+            "      Certificate: SEQUENCE",
             "        INTEGER 5"
         ]
     );
@@ -1014,7 +1014,12 @@ fn canonical_form_makes_ber_der() {
     assert!(f.rules(&f.open_as(&der, FormatId("ber"))).is_empty());
 
     // A real BER file: the CMS with indefinite lengths.
-    let cms = f.open(BER_CMS);
+    // Read as CMS, only its signed parts and certificates are held to
+    // DER; as plain BER, all of it is.
+    let mut cms = f.open(BER_CMS);
+    assert!(!f.rules(&cms).contains(&"der.length"));
+    f.registry
+        .set_interpretation(&mut cms, enctree::core::InterpChoice::Off);
     assert!(f.rules(&cms).contains(&"der.length"));
     let der = ber.canonical(&cms, cms.roots[0]).unwrap();
     let again = f.open(&der);
@@ -1119,7 +1124,12 @@ proptest! {
         prop_assert_eq!(cbor::Cbor.canonical(&again, again.roots[0]).unwrap(), canonical);
         // The same value either way, as far as notation tells.
         let plain = |d: &Document| cbor::diag::print(d, d.roots[0], usize::MAX).replace("_ ", "");
-        if !f.rules(&doc).contains(&"det.map-order") && !plain(&doc).contains("(") {
+        // Keys that are rewritten can sort differently afterwards: maps
+        // are compared only when nothing in the document was rewritten.
+        let rewritten = f.rules(&doc).iter().any(|r| r.starts_with("det."));
+        let reordered = f.rules(&doc).contains(&"det.map-order")
+            || (rewritten && plain(&doc).contains('{'));
+        if !reordered && !plain(&doc).contains("(") {
             prop_assert_eq!(plain(&again), plain(&doc));
         }
 

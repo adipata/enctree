@@ -304,6 +304,7 @@ impl Format for Pem {
                 wrapper: Some(wrap::base64::ID),
                 format: None,
                 origin: crate::core::Origin::Wrapper,
+                kind: block_label(doc, node).and_then(crate::interpret::pem_kind),
             })
             .collect()
     }

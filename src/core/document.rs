@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -321,11 +322,88 @@ impl NodePath {
     }
 }
 
-/// Name and description given to a node by an interpreter (later milestone).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Name and description given to a node by its format or by an
+/// interpreter.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Label {
     pub name: String,
     pub description: Option<String>,
+    /// What the value means, where that is more than the bytes say: the
+    /// names of the bits set in a keyUsage, the name of an algorithm
+    /// number, the text of an implicitly tagged string.
+    pub meaning: Option<String>,
+}
+
+impl Label {
+    pub fn new(name: impl Into<String>) -> Self {
+        Label {
+            name: name.into(),
+            description: None,
+            meaning: None,
+        }
+    }
+
+    pub fn described(name: impl Into<String>, description: impl Into<String>) -> Self {
+        Label {
+            name: name.into(),
+            description: Some(description.into()),
+            meaning: None,
+        }
+    }
+}
+
+/// How the interpretation of a layer is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InterpChoice {
+    /// Whatever detection proposes for each root.
+    #[default]
+    Auto,
+    /// None: the generic structure only.
+    Off,
+    /// The host says what the content is: the label of a PEM block, the
+    /// OID of an extension.
+    Host(&'static str),
+    /// The user chose.
+    User(&'static str),
+}
+
+/// A node whose content an interpreter knows to be a document of some
+/// kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hint {
+    pub node: NodeId,
+    pub format: FormatId,
+    /// The kind of the nested document, where the host knows it.
+    pub kind: Option<&'static str>,
+}
+
+/// The interpretation of a layer: what its roots are read as, and what
+/// that reading left behind for the registry.
+#[derive(Debug, Clone, Default)]
+pub struct Interpretation {
+    pub choice: InterpChoice,
+    /// The kind each interpreted root was read as, e.g. `Certificate`.
+    pub active: Vec<(NodeId, &'static str)>,
+    /// The rule sets of the interpretations in use, e.g. `x509`.
+    pub rule_sets: Vec<(&'static str, &'static str)>,
+    /// Nested documents the interpretation points at.
+    pub hints: Vec<Hint>,
+    /// Digests of signed regions as they were read, and of those found
+    /// changed since: see `Registry::refresh`.
+    pub signed_ok: HashSet<u64>,
+    pub signed_stale: HashSet<u64>,
+}
+
+/// The outcome of checking one signature or MAC.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Verification {
+    /// The node that holds the signature.
+    pub node: NodeId,
+    /// `None`: not checked (no key, or an algorithm that is not
+    /// supported).
+    pub ok: Option<bool>,
+    /// Exactly what was checked, and with which key.
+    pub message: String,
 }
 
 #[derive(Debug, Clone)]
@@ -396,10 +474,16 @@ pub struct Document {
     pub canonical: bool,
     /// The rule set the document was last checked against, e.g. `der`.
     pub rule_set: Option<&'static str>,
+    /// What the roots are interpreted as.
+    pub interp: Interpretation,
+    /// Signatures checked since the last change to this layer.
+    pub verified: Vec<Verification>,
     /// Highest severity found in each node's subtree, filled by `finish`.
     subtree_severity: Vec<Option<Severity>>,
     /// Whether a rule of `rule_set` is broken in each node's subtree.
     subtree_invalid: Vec<bool>,
+    /// The same for the rule sets of the interpretation.
+    subtree_misread: Vec<bool>,
 }
 
 impl Document {
@@ -414,8 +498,11 @@ impl Document {
             dirty: false,
             canonical: false,
             rule_set: None,
+            interp: Interpretation::default(),
+            verified: Vec::new(),
             subtree_severity: Vec::new(),
             subtree_invalid: Vec::new(),
+            subtree_misread: Vec::new(),
         }
     }
 
@@ -442,6 +529,17 @@ impl Document {
                 rule_set.is_some_and(|set| n.diagnostics.iter().any(|d| d.rule_set() == set))
             })
             .collect();
+        let sets = &self.interp.rule_sets;
+        let mut misread: Vec<bool> = self
+            .nodes
+            .iter()
+            .map(|(_, n)| {
+                n.diagnostics.iter().any(|d| {
+                    d.severity >= Severity::Warning
+                        && sets.iter().any(|(set, _)| d.rule_set() == *set)
+                })
+            })
+            .collect();
         let order = self.tree_order();
         for &id in order.iter().rev() {
             if let Some(parent) = self.nodes[id].parent {
@@ -452,10 +550,14 @@ impl Document {
                 if invalid[id.index()] {
                     invalid[parent.index()] = true;
                 }
+                if misread[id.index()] {
+                    misread[parent.index()] = true;
+                }
             }
         }
         self.subtree_severity = severity;
         self.subtree_invalid = invalid;
+        self.subtree_misread = misread;
     }
 
     /// The nodes of this layer in tree order, without nested documents.
@@ -497,6 +599,64 @@ impl Document {
             .get(id.index())
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Whether the node or one below it breaks a rule of the
+    /// interpretation.
+    pub fn subtree_misread(&self, id: NodeId) -> bool {
+        self.subtree_misread
+            .get(id.index())
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// The kind the root above a node is interpreted as.
+    pub fn kind_of(&self, id: NodeId) -> Option<&'static str> {
+        let root = self.ancestors(id).last().unwrap_or(id);
+        self.interp
+            .active
+            .iter()
+            .find(|(r, _)| *r == root)
+            .map(|(_, kind)| *kind)
+    }
+
+    /// The child of a node that an interpreter gave this name.
+    pub fn child_named(&self, id: NodeId, name: &str) -> Option<NodeId> {
+        self.nodes[id]
+            .children
+            .iter()
+            .copied()
+            .find(|&c| self.nodes[c].label.as_ref().is_some_and(|l| l.name == name))
+    }
+
+    /// Follows names down from a node.
+    pub fn descend(&self, id: NodeId, names: &[&str]) -> Option<NodeId> {
+        names
+            .iter()
+            .try_fold(id, |at, name| self.child_named(at, name))
+    }
+
+    /// Whether the node, one below it, or a document nested under it was
+    /// changed by an edit since the file was read or saved.
+    pub fn subtree_modified(&self, id: NodeId) -> bool {
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            let node = &self.nodes[at];
+            if node.modified {
+                return true;
+            }
+            if let Some(embedded) = &node.embedded
+                && embedded
+                    .doc
+                    .roots
+                    .iter()
+                    .any(|&r| embedded.doc.subtree_modified(r))
+            {
+                return true;
+            }
+            stack.extend(&node.children);
+        }
+        false
     }
 
     /// Highest severity anywhere in the document, nested documents

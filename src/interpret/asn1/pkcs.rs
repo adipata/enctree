@@ -1,0 +1,165 @@
+//! Certification requests (PKCS#10, RFC 2986) and key formats: PKCS#1
+//! (RFC 8017), PKCS#8 (RFC 5958), SEC1 EC keys (RFC 5915), and the
+//! parameters of the algorithms they use.
+
+use crate::interpret::schema::*;
+
+/// The type of the values of an attribute.
+pub fn attribute(oid: &str) -> Option<&'static str> {
+    Some(match oid {
+        "1.2.840.113549.1.9.14" => "Extensions",
+        "1.2.840.113549.1.9.3" => "ContentType",
+        "1.2.840.113549.1.9.4" => "MessageDigest",
+        "1.2.840.113549.1.9.5" => "Time",
+        "1.2.840.113549.1.9.6" => "SignerInfo",
+        _ => return None,
+    })
+}
+
+/// What the `privateKey` of a PKCS#8 structure holds.
+fn private_key(oid: &str) -> Option<&'static str> {
+    Some(match oid {
+        "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => "RSAPrivateKey",
+        "1.2.840.10045.2.1" => "ECPrivateKey",
+        "1.3.101.110" | "1.3.101.111" | "1.3.101.112" | "1.3.101.113" => "CurvePrivateKey",
+        _ => return None,
+    })
+}
+
+pub fn define(s: &mut Schema) {
+    s.define(
+        "CertificationRequest",
+        seq([
+            field("certificationRequestInfo", ref_("CertificationRequestInfo")),
+            field("signatureAlgorithm", ref_("AlgorithmIdentifier")),
+            field(
+                "signature",
+                bits_of(open("signatureAlgorithm", super::x509::signature)),
+            ),
+        ]),
+    );
+    s.define(
+        "CertificationRequestInfo",
+        seq([
+            field("version", named(INTEGER, &[(0, "v1")])),
+            field("subject", ref_("Name")),
+            field("subjectPKInfo", ref_("SubjectPublicKeyInfo")),
+            field("attributes", implicit(0, set_of(ref_("Attribute")))),
+        ]),
+    );
+    s.define(
+        "Attribute",
+        seq([
+            field("type", OID),
+            field("values", set_of(open("type", attribute))),
+        ]),
+    );
+
+    s.define(
+        "RSAPublicKey",
+        seq([field("modulus", INTEGER), field("publicExponent", INTEGER)]),
+    );
+    s.define(
+        "RSAPrivateKey",
+        seq([
+            field(
+                "version",
+                named(INTEGER, &[(0, "two-prime"), (1, "multi-prime")]),
+            ),
+            field("modulus", INTEGER),
+            field("publicExponent", INTEGER),
+            field("privateExponent", INTEGER),
+            field("prime1", INTEGER),
+            field("prime2", INTEGER),
+            field("exponent1", INTEGER),
+            field("exponent2", INTEGER),
+            field("coefficient", INTEGER),
+            field("otherPrimeInfos", seq_of(ANY)).optional(),
+        ]),
+    );
+    s.define(
+        "PrivateKeyInfo",
+        seq([
+            field("version", named(INTEGER, &[(0, "v1"), (1, "v2")])),
+            field("privateKeyAlgorithm", ref_("AlgorithmIdentifier")),
+            field(
+                "privateKey",
+                octets(open("privateKeyAlgorithm", private_key)),
+            ),
+            field("attributes", implicit(0, set_of(ref_("Attribute")))).optional(),
+            field("publicKey", implicit(1, BIT_STRING)).optional(),
+        ]),
+    );
+    s.define("CurvePrivateKey", OCTET_STRING);
+    s.define(
+        "EncryptedPrivateKeyInfo",
+        seq([
+            field("encryptionAlgorithm", ref_("AlgorithmIdentifier")),
+            field("encryptedData", OCTET_STRING),
+        ]),
+    );
+    s.define(
+        "ECPrivateKey",
+        seq([
+            field("version", named(INTEGER, &[(1, "ecPrivkeyVer1")])),
+            field("privateKey", OCTET_STRING),
+            field("parameters", explicit(0, ref_("ECParameters"))).optional(),
+            field("publicKey", explicit(1, BIT_STRING)).optional(),
+        ]),
+    );
+    s.define(
+        "ECParameters",
+        choice([
+            field("namedCurve", OID),
+            field("implicitCurve", NULL),
+            field("specifiedCurve", seq_of(ANY)),
+        ]),
+    );
+    s.define(
+        "ECDSA-Sig-Value",
+        seq([field("r", INTEGER), field("s", INTEGER)]),
+    );
+    s.define(
+        "Dss-Sig-Value",
+        seq([field("r", INTEGER), field("s", INTEGER)]),
+    );
+    s.define(
+        "Dss-Parms",
+        seq([
+            field("p", INTEGER),
+            field("q", INTEGER),
+            field("g", INTEGER),
+        ]),
+    );
+    s.define(
+        "RSASSA-PSS-params",
+        seq([
+            field("hashAlgorithm", explicit(0, ref_("AlgorithmIdentifier"))).default("sha1"),
+            field("maskGenAlgorithm", explicit(1, ref_("AlgorithmIdentifier"))).default("mgf1SHA1"),
+            field("saltLength", explicit(2, INTEGER)).default("20"),
+            field("trailerField", explicit(3, INTEGER)).default("1"),
+        ]),
+    );
+    s.define(
+        "PBES2-params",
+        seq([
+            field("keyDerivationFunc", ref_("AlgorithmIdentifier")),
+            field("encryptionScheme", ref_("AlgorithmIdentifier")),
+        ]),
+    );
+    s.define(
+        "PBKDF2-params",
+        seq([
+            field(
+                "salt",
+                choice([
+                    field("specified", OCTET_STRING),
+                    field("otherSource", ref_("AlgorithmIdentifier")),
+                ]),
+            ),
+            field("iterationCount", INTEGER),
+            field("keyLength", INTEGER).optional(),
+            field("prf", ref_("AlgorithmIdentifier")).default("hmacWithSHA1"),
+        ]),
+    );
+}

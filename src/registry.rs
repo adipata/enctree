@@ -1,11 +1,14 @@
 //! The formats and wrappers compiled into this build, detection, and the
 //! nesting of documents in documents.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::core::{
-    Confidence, Diagnostic, Document, Embedded, FormatId, NodeId, Origin, Severity, Source, Step,
-    Value, WrapperId,
+    Confidence, Diagnostic, Document, Embedded, FormatId, Hint, InterpChoice, NodeId, Origin,
+    Severity, Source, Step, Value, WrapperId,
 };
-use crate::format::{self, ContentOverrides, DecodeOpts, Format};
+use crate::format::{self, ContentOverrides, DecodeOpts, EmbedSite, Format, Template};
+use crate::interpret::{self, Interpreter, Kind, Notes, SIGNATURE_RULE};
 use crate::wrap::{self, Transform};
 
 /// One way of reading some bytes: an optional wrapper, then a format.
@@ -20,6 +23,15 @@ pub struct Candidate {
 pub struct Registry {
     formats: Vec<Box<dyn Format>>,
     wrappers: Vec<Box<dyn Transform>>,
+    interpreters: Vec<Box<dyn Interpreter>>,
+}
+
+/// What a layer is read as: the interpreter and kind of each root, and
+/// everything that reading says.
+pub struct Reading {
+    pub active: Vec<(NodeId, &'static str)>,
+    pub rule_sets: Vec<(&'static str, &'static str)>,
+    pub notes: Notes,
 }
 
 impl Registry {
@@ -46,6 +58,16 @@ impl Registry {
                 Box::new(wrap::base64::Base64),
                 Box::new(wrap::base64::Base64Url),
             ],
+            interpreters: interpret::builtin(),
+        }
+    }
+
+    /// The formats and wrappers without any interpreter: every document
+    /// is shown as its generic structure only.
+    pub fn generic() -> Self {
+        Registry {
+            interpreters: Vec::new(),
+            ..Registry::builtin()
         }
     }
 
@@ -155,7 +177,7 @@ impl Registry {
             .format(candidate.format)
             .unwrap_or_else(|| self.fallback());
         let mut doc = match candidate.wrapper {
-            None => self.decode_layer(format, &source.bytes, opts, 0),
+            None => self.decode_layer(format, &source.bytes, opts, 0, None),
             // Wrapped text is a `raw` document whose one node carries the
             // decoded document.
             Some(_) => {
@@ -205,7 +227,7 @@ impl Registry {
         opts: &DecodeOpts,
         depth: usize,
     ) -> Option<Document> {
-        Some(self.decode_layer(self.format(format)?, bytes, opts, depth))
+        Some(self.decode_layer(self.format(format)?, bytes, opts, depth, None))
     }
 
     /// Decodes bytes that are to become children of `parent` in `layer`,
@@ -227,15 +249,20 @@ impl Registry {
         Some(doc)
     }
 
-    /// Decodes one layer and the documents nested in it.
+    /// Decodes one layer and the documents nested in it. `kind` is what
+    /// the host says the document is.
     fn decode_layer(
         &self,
         format: &dyn Format,
         bytes: &[u8],
         opts: &DecodeOpts,
         depth: usize,
+        kind: Option<&'static str>,
     ) -> Document {
         let mut doc = format.decode(bytes, opts);
+        if let Some(kind) = kind {
+            doc.interp.choice = InterpChoice::Host(kind);
+        }
         self.refresh(&mut doc);
         if depth + 1 < opts.max_layers {
             self.expand(&mut doc, format, opts, depth, false);
@@ -243,23 +270,155 @@ impl Registry {
         doc
     }
 
+    pub fn interpreters(&self) -> impl Iterator<Item = &dyn Interpreter> {
+        self.interpreters.iter().map(|i| i.as_ref())
+    }
+
+    /// The kinds a layer of this format can be read as.
+    pub fn kinds(&self, format: FormatId) -> Vec<Kind> {
+        self.interpreters()
+            .filter(|i| i.applies_to() == format)
+            .flat_map(|i| i.kinds())
+            .collect()
+    }
+
+    /// The interpreter that reads `kind` in documents of a format.
+    fn interpreter(&self, format: FormatId, kind: &str) -> Option<(&dyn Interpreter, Kind)> {
+        self.interpreters()
+            .filter(|i| i.applies_to() == format)
+            .find_map(|i| Some((i, i.kind(kind)?)))
+    }
+
+    /// The name a kind is shown under: `X.509 certificate`.
+    pub fn kind_name(&self, format: FormatId, kind: &str) -> Option<&'static str> {
+        self.interpreter(format, kind).map(|(_, kind)| kind.name)
+    }
+
+    /// What detection proposes for a root, however unsure.
+    pub fn detect_kind(&self, doc: &Document, root: NodeId) -> Option<(Kind, Confidence)> {
+        self.interpreters()
+            .filter(|i| i.applies_to() == doc.format)
+            .filter_map(|i| {
+                let (kind, confidence) = i.detect(doc, root)?;
+                Some((i.kind(kind)?, confidence))
+            })
+            .max_by_key(|(_, confidence)| *confidence)
+    }
+
+    /// Reads a layer: each root as the kind chosen for it, or as what it
+    /// looks like. Cheap enough to call when an editor needs to know what
+    /// a node is.
+    pub fn read(&self, doc: &Document) -> Reading {
+        let mut reading = Reading {
+            active: Vec::new(),
+            rule_sets: Vec::new(),
+            notes: Notes::default(),
+        };
+        for &root in &doc.roots {
+            let chosen = match doc.interp.choice {
+                InterpChoice::Off => None,
+                InterpChoice::Host(kind) | InterpChoice::User(kind) => {
+                    self.interpreter(doc.format, kind)
+                }
+                InterpChoice::Auto => None,
+            };
+            // A host can be wrong, or name what no interpreter knows:
+            // then the content speaks for itself.
+            let detected = || {
+                self.interpreters()
+                    .filter(|i| i.applies_to() == doc.format)
+                    .filter_map(|i| {
+                        let (kind, confidence) = i.detect(doc, root)?;
+                        (confidence >= Confidence::Medium).then_some((i, i.kind(kind)?, confidence))
+                    })
+                    .max_by_key(|(.., confidence)| *confidence)
+                    .map(|(i, kind, _)| (i, kind))
+            };
+            let auto = !matches!(doc.interp.choice, InterpChoice::Off | InterpChoice::User(_));
+            let Some((interpreter, kind)) = chosen.or_else(|| auto.then(detected).flatten()) else {
+                continue;
+            };
+            interpreter.annotate(doc, root, kind.id, &mut reading.notes);
+            reading.active.push((root, kind.id));
+            let set = interpreter.rule_set(kind.id);
+            if !reading.rule_sets.contains(&(set.id, set.name)) {
+                reading.rule_sets.push((set.id, set.name));
+            }
+        }
+        reading
+    }
+
+    /// Whether a diagnostic was made by an interpreter.
+    fn interpreted_rule(&self, rule_id: &str) -> bool {
+        let set = rule_id.split('.').next();
+        rule_id == SIGNATURE_RULE
+            || self
+                .interpreters()
+                .any(|i| i.rule_sets().iter().any(|s| Some(s.id) == set))
+    }
+
     /// Brings up to date what depends on how the nodes of a layer relate:
-    /// the names the format gives them, and the diagnostics of its rule
-    /// set. Called after decoding and after every edit.
+    /// the names the format and the interpretation give them, the
+    /// diagnostics of their rules, and whether what a signature covers is
+    /// still what was read. Called after decoding and after every edit.
     pub fn refresh(&self, doc: &mut Document) {
         let Some(format) = self.format(doc.format) else {
             return;
         };
         let labels = format.annotate(doc);
-        let found = format.validate(doc);
+        let mut found = format.validate(doc);
+        let Reading {
+            active,
+            rule_sets,
+            mut notes,
+        } = self.read(doc);
+        // The rules of the format may apply to parts only: CMS is BER
+        // around parts that must be DER.
+        if let Some(scope) = &notes.scope {
+            let scope: HashSet<NodeId> = scope.iter().copied().collect();
+            found.retain(|d| {
+                d.node.is_some_and(|id| {
+                    scope.contains(&id) || doc.ancestors(id).any(|a| scope.contains(&a))
+                })
+            });
+        }
         for node in doc.nodes.items_mut() {
             node.label = None;
-            node.diagnostics.retain(|d| !format.owns_rule(d.rule_id));
+            node.diagnostics
+                .retain(|d| !format.owns_rule(d.rule_id) && !self.interpreted_rule(d.rule_id));
         }
-        doc.diagnostics.retain(|d| !format.owns_rule(d.rule_id));
-        for (id, label) in labels {
+        doc.diagnostics
+            .retain(|d| !format.owns_rule(d.rule_id) && !self.interpreted_rule(d.rule_id));
+        for (id, label) in labels.into_iter().chain(std::mem::take(&mut notes.labels)) {
             doc.nodes[id].label = Some(label);
         }
+        // A signed region is as it was read, or it is stale: once an edit
+        // has changed it, it stays so through a save, until the bytes
+        // are back or a verification succeeds.
+        for signed in &notes.signed {
+            let digest = interpret::signed_digest(doc, signed);
+            if doc.interp.signed_ok.contains(&digest) {
+                continue;
+            }
+            let touched = signed
+                .covered
+                .iter()
+                .chain([&signed.signature])
+                .any(|&id| doc.subtree_modified(id));
+            if touched || doc.interp.signed_stale.contains(&digest) {
+                doc.interp.signed_stale.insert(digest);
+                found.push(Diagnostic {
+                    severity: Severity::Warning,
+                    rule_id: SIGNATURE_RULE,
+                    message: "content changed, signature no longer matches".to_string(),
+                    node: Some(signed.signature),
+                    byte_range: doc.node(signed.signature).span.range(),
+                });
+            } else {
+                doc.interp.signed_ok.insert(digest);
+            }
+        }
+        found.append(&mut notes.diagnostics);
         for diagnostic in found {
             match diagnostic.node {
                 Some(id) => doc.nodes[id].diagnostics.push(diagnostic),
@@ -267,7 +426,100 @@ impl Registry {
             }
         }
         doc.rule_set = format.rule_set().map(|set| set.id);
+        doc.interp.active = active;
+        doc.interp.rule_sets = rule_sets;
+        doc.interp.hints = notes.hints;
+        // What was verified was verified of other bytes.
+        doc.verified.clear();
+        self.rekind(doc, format);
         doc.finish();
+    }
+
+    /// Tells the documents nested in a layer what their hosts now say
+    /// they are: the OID of an extension may have been edited.
+    fn rekind(&self, doc: &mut Document, format: &dyn Format) {
+        if doc.live().all(|(_, n)| n.embedded.is_none()) {
+            return;
+        }
+        let mut kinds: HashMap<NodeId, &'static str> = format
+            .embed_sites(doc)
+            .into_iter()
+            .filter_map(|site| Some((site.node, site.kind?)))
+            .collect();
+        kinds.extend(
+            doc.interp
+                .hints
+                .iter()
+                .filter_map(|hint| Some((hint.node, hint.kind?))),
+        );
+        let hosts: Vec<NodeId> = doc
+            .live()
+            .filter(|(_, n)| n.embedded.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for host in hosts {
+            let wanted = match kinds.get(&host) {
+                Some(kind) => InterpChoice::Host(kind),
+                None => InterpChoice::Auto,
+            };
+            let Some(embedded) = &mut doc.nodes[host].embedded else {
+                continue;
+            };
+            let current = embedded.doc.interp.choice;
+            let by_host = matches!(current, InterpChoice::Auto | InterpChoice::Host(_));
+            if by_host && current != wanted {
+                embedded.doc.interp.choice = wanted;
+                self.refresh(&mut embedded.doc);
+            }
+        }
+    }
+
+    /// Chooses what a layer is read as.
+    pub fn set_interpretation(&self, doc: &mut Document, choice: InterpChoice) {
+        doc.interp.choice = choice;
+        self.refresh(doc);
+    }
+
+    /// What can be created under `parent`: the elements of the format,
+    /// then the ready-made structures of its interpreters.
+    pub fn templates(&self, doc: &Document, parent: Option<NodeId>) -> Vec<Template> {
+        let Some(format) = self.format(doc.format) else {
+            return Vec::new();
+        };
+        let mut templates = format.templates(doc, parent);
+        if !templates.is_empty() {
+            for interpreter in self.interpreters().filter(|i| i.applies_to() == doc.format) {
+                templates.extend(interpreter.templates(doc, parent));
+            }
+        }
+        templates
+    }
+
+    /// The nodes of a layer that carry nested documents: where the format
+    /// points, and where the interpretation does. An interpretation is
+    /// firmer than a guess, and says what kind of document it is.
+    fn sites(&self, doc: &Document, format: &dyn Format) -> Vec<EmbedSite> {
+        let mut sites = format.embed_sites(doc);
+        let mut at: HashMap<NodeId, usize> =
+            sites.iter().enumerate().map(|(i, s)| (s.node, i)).collect();
+        for &Hint { node, format, kind } in &doc.interp.hints {
+            let firm = EmbedSite {
+                node,
+                wrapper: None,
+                format: Some(format),
+                origin: Origin::Interpreter,
+                kind,
+            };
+            match at.get(&node) {
+                Some(&i) if sites[i].origin == Origin::Suggested => sites[i] = firm,
+                Some(&i) => sites[i].kind = sites[i].kind.or(kind),
+                None => {
+                    at.insert(node, sites.len());
+                    sites.push(firm);
+                }
+            }
+        }
+        sites
     }
 
     /// Attaches the nested documents a format points at with certainty
@@ -297,7 +549,7 @@ impl Registry {
         depth: usize,
         only_missing: bool,
     ) {
-        let mut sites = format.embed_sites(doc);
+        let mut sites = self.sites(doc, format);
         if only_missing {
             sites.retain(|site| {
                 site.origin != Origin::Suggested && doc.node(site.node).embedded.is_none()
@@ -368,7 +620,7 @@ impl Registry {
                     .detect_direct(&bytes)
                     .unwrap_or_else(|| self.fallback()),
             };
-            let inner = self.decode_layer(inner_format, &bytes, opts, depth + 1);
+            let inner = self.decode_layer(inner_format, &bytes, opts, depth + 1, site.kind);
             doc.nodes[site.node].embedded = Some(Embedded {
                 skip,
                 steps,
@@ -464,12 +716,12 @@ impl Registry {
                 };
                 (
                     vec![step],
-                    self.decode_layer(format, &bytes, opts, depth + 1),
+                    self.decode_layer(format, &bytes, opts, depth + 1, None),
                 )
             }
             None => (
                 Vec::new(),
-                self.decode_layer(format, payload, opts, depth + 1),
+                self.decode_layer(format, payload, opts, depth + 1, None),
             ),
         };
         let mut inner = inner;

@@ -12,6 +12,7 @@ mod value;
 
 pub use decode::decode;
 pub use encode::{encode, identifier_len, write_header, write_identifier, write_length};
+pub use value::decode_primitive;
 
 use crate::core::{
     BerHeader, Confidence, Diagnostic, Document, FormatId, Header, LengthForm, NodeId, Severity,

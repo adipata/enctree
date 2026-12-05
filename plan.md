@@ -64,7 +64,7 @@ src/
   interpret/
     x509/ pkcs/ cms/ cose/ cwt/ jose/
     schema.rs        declarative schema tables shared by interpreters
-  verify/            signature and MAC checks (later milestone)
+  verify/            signature and MAC checks
   tui/               app state, panes, editors, key map, clipboard
 ```
 

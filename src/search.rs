@@ -50,7 +50,12 @@ fn text_matches(
     needle: &str,
 ) -> bool {
     let contains = |text: &str| text.to_lowercase().contains(needle);
-    if node.label.as_ref().is_some_and(|l| contains(&l.name)) {
+    // The name an interpretation gives, and what it reads the value as.
+    if node
+        .label
+        .as_ref()
+        .is_some_and(|l| contains(&l.name) || l.meaning.as_ref().is_some_and(|m| contains(m)))
+    {
         return true;
     }
     if contains(&registry.type_name(layer, id)) {

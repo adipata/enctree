@@ -1,0 +1,106 @@
+//! The cryptography behind verification, from the RustCrypto crates.
+
+use ed25519_dalek::Verifier;
+use hmac::{Hmac, Mac};
+use p256::ecdsa::signature::hazmat::PrehashVerifier;
+use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey};
+use sha1::Sha1;
+use sha2::{Digest, Sha256, Sha384, Sha512};
+
+use super::{Alg, Curve, Hash, Key};
+
+pub fn digest(hash: Hash, data: &[u8]) -> Vec<u8> {
+    match hash {
+        Hash::Sha1 => Sha1::digest(data).to_vec(),
+        Hash::Sha256 => Sha256::digest(data).to_vec(),
+        Hash::Sha384 => Sha384::digest(data).to_vec(),
+        Hash::Sha512 => Sha512::digest(data).to_vec(),
+    }
+}
+
+fn hmac(hash: Hash, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    macro_rules! mac {
+        ($digest:ty) => {{
+            let mut mac = Hmac::<$digest>::new_from_slice(key).map_err(|e| e.to_string())?;
+            mac.update(data);
+            mac.finalize().into_bytes().to_vec()
+        }};
+    }
+    Ok(match hash {
+        Hash::Sha1 => mac!(Sha1),
+        Hash::Sha256 => mac!(Sha256),
+        Hash::Sha384 => mac!(Sha384),
+        Hash::Sha512 => mac!(Sha512),
+    })
+}
+
+/// Whether `signature` is one over `message` under the key. An error
+/// means the key cannot be used: it is malformed, or of the wrong type.
+pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<bool, String> {
+    match (alg, key) {
+        (Alg::RsaPkcs1(hash), Key::Rsa { n, e }) => {
+            let key = rsa_key(n, e)?;
+            let scheme = match hash {
+                Hash::Sha1 => Pkcs1v15Sign::new::<Sha1>(),
+                Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
+                Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
+                Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
+            };
+            Ok(key
+                .verify(scheme, &digest(*hash, message), signature)
+                .is_ok())
+        }
+        (Alg::RsaPss { hash, salt }, Key::Rsa { n, e }) => {
+            let key = rsa_key(n, e)?;
+            let scheme = match hash {
+                Hash::Sha1 => Pss::new_with_salt::<Sha1>(*salt),
+                Hash::Sha256 => Pss::new_with_salt::<Sha256>(*salt),
+                Hash::Sha384 => Pss::new_with_salt::<Sha384>(*salt),
+                Hash::Sha512 => Pss::new_with_salt::<Sha512>(*salt),
+            };
+            Ok(key
+                .verify(scheme, &digest(*hash, message), signature)
+                .is_ok())
+        }
+        (Alg::Ecdsa { hash, der }, Key::Ec { curve, point }) => {
+            let hashed = digest(*hash, message);
+            macro_rules! ecdsa {
+                ($curve:ident) => {{
+                    use $curve::ecdsa::{Signature, VerifyingKey};
+                    let key = VerifyingKey::from_sec1_bytes(point)
+                        .map_err(|_| "the public key is not a point on the curve".to_string())?;
+                    let parsed = if *der {
+                        Signature::from_der(signature)
+                    } else {
+                        Signature::from_slice(signature)
+                    };
+                    Ok(parsed.is_ok_and(|s| key.verify_prehash(&hashed, &s).is_ok()))
+                }};
+            }
+            match curve {
+                Curve::P256 => ecdsa!(p256),
+                Curve::P384 => ecdsa!(p384),
+            }
+        }
+        (Alg::Ed25519, Key::Ed25519(public)) => {
+            let bytes: &[u8; 32] = public
+                .as_slice()
+                .try_into()
+                .map_err(|_| "an Ed25519 public key is 32 bytes".to_string())?;
+            let key = ed25519_dalek::VerifyingKey::from_bytes(bytes)
+                .map_err(|_| "the Ed25519 public key is not valid".to_string())?;
+            Ok(ed25519_dalek::Signature::from_slice(signature)
+                .is_ok_and(|s| key.verify(message, &s).is_ok()))
+        }
+        (Alg::Hmac { hash, tag_len }, Key::Secret(secret)) => {
+            let tag = hmac(*hash, secret, message)?;
+            Ok(tag.get(..*tag_len) == Some(signature))
+        }
+        _ => Err("the key is of another type than the algorithm".to_string()),
+    }
+}
+
+fn rsa_key(n: &[u8], e: &[u8]) -> Result<RsaPublicKey, String> {
+    RsaPublicKey::new_with_max_size(BigUint::from_bytes_be(n), BigUint::from_bytes_be(e), 16_384)
+        .map_err(|e| format!("the RSA public key is not usable: {e}"))
+}

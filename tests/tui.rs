@@ -16,8 +16,10 @@ use ratatui::style::Color;
 
 const CERT: &[u8] = include_bytes!("data/cert.der");
 
+/// The generic view: these tests are about the tree, the panes and
+/// navigation, not about what an interpreter calls the nodes.
 fn app(files: &[(&str, &[u8])]) -> App {
-    let registry = Registry::builtin();
+    let registry = Registry::generic();
     let docs = files
         .iter()
         .map(|(name, bytes)| {
