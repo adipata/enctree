@@ -14,6 +14,12 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    # A version or dependency change committed straight to main gets the same dry run as a
+    # pull request, so a stale Cargo.lock shows up before the tag is made.
+    branches: [main]
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
   pull_request:
     paths:
       - ".github/workflows/release.yml"

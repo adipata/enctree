@@ -7,7 +7,8 @@
 #   scripts/release/version.sh --github-output [<tag>]
 #                                         → appends `version=<version>` to $GITHUB_OUTPUT
 #
-# Exits non-zero when the version cannot be read or the tag does not match it.
+# Exits non-zero when the version cannot be read, Cargo.lock records a different version
+# for the package, or the tag does not match it.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -36,6 +37,29 @@ version="$(
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
     echo "error: cannot read [package] version from $root/Cargo.toml (got '$version')" >&2
     exit 1
+fi
+
+# Cargo.lock records the package's own version too, and the release build is `--locked`,
+# so a version bump that left Cargo.lock behind fails there. Say so here, where it is cheap.
+if [[ -f "$root/Cargo.lock" ]]; then
+    locked="$(
+        awk '
+            /^\[\[package\]\]/ { in_self = 0; next }
+            /^name = "enctree"$/ { in_self = 1; next }
+            in_self && /^version = / {
+                line = $0
+                sub(/^version = "/, "", line)
+                sub(/".*$/, "", line)
+                print line
+                exit
+            }
+        ' "$root/Cargo.lock"
+    )"
+    if [[ "$locked" != "$version" ]]; then
+        echo "error: Cargo.lock has enctree ${locked:-(missing)} but Cargo.toml has $version;" \
+            "run 'cargo update --workspace' (or any cargo build) and commit Cargo.lock" >&2
+        exit 1
+    fi
 fi
 
 if [[ -n "$tag" && "$tag" != "v$version" ]]; then
