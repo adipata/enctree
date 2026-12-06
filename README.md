@@ -158,7 +158,8 @@ selected.
 
 | Key | Action |
 |---|---|
-| `Alt+←` `Alt+→`, `Alt+1`..`9` | Switch file |
+| `Alt+←` `Alt+→`, or `,` `.` | Previous / next file |
+| `Alt+1`..`9` | Switch to that file |
 | `Ctrl+O` | Open a file |
 | `Ctrl+N` | New file |
 | `Ctrl+S` | Save |
@@ -175,7 +176,7 @@ selected.
 | `t` | Change the tag, key or label |
 | `a` / `i` / `o` | Add inside / before / after the node, from a list of templates |
 | `d` or `Delete` | Delete the node |
-| `Alt+↑` `Alt+↓` | Move the node among its siblings |
+| `Alt+↑` `Alt+↓`, or `K` `J` | Move the node among its siblings |
 | `y` / `Y` | Copy the node / copy as hex, PEM, ... |
 | `p` / `P` | Paste after / inside |
 | `l` / `w` | Load the node's content from a file / write the node to a file |

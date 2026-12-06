@@ -297,7 +297,8 @@ cursor in the hex pane selects the deepest node covering that byte.
 | `PgUp` `PgDn` `Home` `End` | Scroll, first, last |
 | `Shift+→` / `Shift+←` | Expand / collapse the whole subtree |
 | `Tab` | Cycle focus: tree, detail, hex |
-| `Alt+←` `Alt+→`, `Alt+1`..`9` | Switch file |
+| `Alt+←` `Alt+→`, or `,` `.` | Previous / next file |
+| `Alt+1`..`9` | Switch to that file |
 | `Ctrl+O` `Ctrl+N` `Ctrl+S` `Ctrl+W` | Open, new, save, close |
 | `S` | Save as: choose a name and an encoding (binary, PEM, Base64, hex) |
 | `Enter` / `e` | Edit with the default editor for this node |
@@ -307,7 +308,7 @@ cursor in the hex pane selects the deepest node covering that byte.
 | `t` | Change tag or type |
 | `c` | Canonicalise subtree (DER / deterministic CBOR) |
 | `C` | Write new and changed nodes in canonical form, or in the style of the file (per document) |
-| `Alt+↑` `Alt+↓` | Move node among its siblings |
+| `Alt+↑` `Alt+↓`, or `K` `J` | Move node among its siblings |
 | `y` / `Y` | Copy node / copy as... (hex, Base64, PEM, value text, path) |
 | `p` / `P` | Paste after / paste as child |
 | `l` | Load node content from a file |
