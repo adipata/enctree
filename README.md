@@ -5,11 +5,6 @@ and creating encoded cryptographic structures. It shows a file as a tree next to
 the fields of the structures it knows (certificates, keys, CMS, COSE, JOSE, KMIP), and writes an
 unmodified file back byte for byte.
 
-<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/overview.png
-     Should show: the main screen with an X.509 certificate open (for example
-     `enctree tests/data/rsa-leaf.pem`). Tree pane on the left with the certificate expanded down
-     to tbsCertificate and `serialNumber` selected, detail pane top right, hex pane bottom right
-     with the selected node's header and content bytes highlighted, and the status line. -->
 ![The main screen: tree, detail and hex panes with a certificate open](docs/screenshots/overview.png)
 
 *The main screen. The tree is on the left, the detail of the selected node and the hex view of its
@@ -196,10 +191,6 @@ selected.
 | `v` | Validate: list every problem in the file and jump to one |
 | `V` | Verify signatures and MACs with the keys at hand |
 
-<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/editing.png
-     Should show: a value being edited. For example the `notAfter` time of a certificate, or an
-     OBJECT IDENTIFIER, with the editor open over the tree, and the tab title marked as modified.
-     A good alternative is the template list opened with `a` on a SEQUENCE. -->
 ![Editing a value in place](docs/screenshots/editing.png)
 
 *Editing a value. The editor fits the field, and the lengths of the enclosing structures follow.*
@@ -221,12 +212,6 @@ enctree leaf.pem issuer.pem
 The result says exactly what was checked. It does not judge whether a key should be trusted.
 Supported algorithms are RSA PKCS#1 v1.5 and PSS, ECDSA on P-256 and P-384, Ed25519 and HMAC.
 Structures that need decryption (JWE, COSE_Encrypt, CMS EnvelopedData) are not verified.
-
-<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/verify.png
-     Should show: the result of `V` on a signed structure with its key open in another tab, for
-     example `enctree tests/data/rsa-leaf.pem tests/data/rsa-root.pem`, with the three verdicts
-     (decoded, valid, verified) visible in the detail pane. A COSE_Sign1 or JWS with its nested
-     certificate expanded would also work well here. -->
 ![The result of verifying a signature, with the three verdicts](docs/screenshots/verify.png)
 
 *Verification. Decoded, valid and verified are reported separately.*
