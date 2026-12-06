@@ -1,0 +1,314 @@
+# enctree
+
+`enctree` ("encoding tree") is a full-screen terminal application for viewing, navigating, editing
+and creating encoded cryptographic structures. It shows a file as a tree next to a hex view, names
+the fields of the structures it knows (certificates, keys, CMS, COSE, JOSE, KMIP), and writes an
+unmodified file back byte for byte.
+
+<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/overview.png
+     Should show: the main screen with an X.509 certificate open (for example
+     `enctree tests/data/rsa-leaf.pem`). Tree pane on the left with the certificate expanded down
+     to tbsCertificate and `serialNumber` selected, detail pane top right, hex pane bottom right
+     with the selected node's header and content bytes highlighted, and the status line. -->
+![The main screen: tree, detail and hex panes with a certificate open](docs/screenshots/overview.png)
+
+*The main screen. The tree is on the left, the detail of the selected node and the hex view of its
+bytes are on the right.*
+
+## What it reads
+
+| Layer | Supported |
+|---|---|
+| Text wrappers | PEM (bundles included), Base64, Base64url, hex text and hex dumps (`xxd`, `hexdump -C`) |
+| Formats | ASN.1 BER and DER, CBOR, JSON, compact JOSE (`a.b.c` tokens), KMIP TTLV |
+| ASN.1 meanings | X.509 certificates, certificate requests, CRLs, public and private key formats (PKCS), CMS / PKCS#7 |
+| CBOR meanings | COSE messages and headers, COSE_Key, CWT claims |
+| JSON meanings | JWS, JWT claims, JWK and JWK sets |
+| KMIP | Request and response messages, with tag and enumeration names |
+| Your own | ASN.1 modules for BER/DER and CDDL files for CBOR (see [Schemas](#schemas-of-your-own)) |
+
+The format is detected when a file is opened, and you can always choose another reading with `f`.
+
+## Features
+
+- **Several files at once**, each in its own tab.
+- **Tree, detail and hex panes.** The hex pane highlights the bytes of the selected node, and moving
+  the cursor in the hex pane selects the deepest node that covers that byte.
+- **Nested decoding across formats.** A DER certificate inside a COSE `x5chain` header, a JWS
+  segment, or an OCTET STRING that holds DER opens in place with the right decoder. Use `x` to
+  decode the content of any node as something else.
+- **Editing.** Change values with an editor that fits the field (number, text, hex, OID, time,
+  boolean), change tags, add, delete, move, copy and paste nodes, with undo and redo. Lengths of the
+  enclosing structures are rewritten for you.
+- **Creating from nothing.** Start a new file, choose a format, and add elements from templates.
+- **Lossless.** Nothing is normalised on load. A file that you did not change saves back exactly as
+  it was, including non-canonical encodings. Canonical form (DER, deterministic CBOR) is applied only
+  when you ask for it.
+- **Malformed input still opens.** You get a partial tree with the problems marked, not a refusal.
+- **Three separate verdicts.** *Decoded* (it parsed), *valid* (it follows the rules of DER, X.509,
+  COSE and so on) and *verified* (a signature or MAC was checked against a key) are reported
+  separately and never merged into one "OK".
+- **Search** over names, types, values, OID names and hex bytes.
+- **OID names**, built in and from your own file.
+
+`enctree` is not a signing tool. Editing a signed structure invalidates its signature, and the tool
+tells you so. It does not sign again.
+
+## Install
+
+### Download a binary
+
+Release builds are attached to the [GitHub releases](https://github.com/adipata/enctree/releases)
+of this repository when a `v*` tag is pushed. Each archive holds a single self-contained executable.
+
+| Platform | Archive |
+|---|---|
+| Linux x86_64 (static) | `enctree-<version>-x86_64-unknown-linux-musl.tar.gz` |
+| Linux ARM64 (static) | `enctree-<version>-aarch64-unknown-linux-musl.tar.gz` |
+| macOS Apple Silicon | `enctree-<version>-aarch64-apple-darwin.tar.gz` |
+| macOS Intel | `enctree-<version>-x86_64-apple-darwin.tar.gz` |
+| macOS universal | `enctree-<version>-universal-apple-darwin.tar.gz` |
+| Windows x86_64 | `enctree-<version>-x86_64-pc-windows-msvc.zip` |
+
+Check the download against `SHA256SUMS` from the same release, unpack it, and put `enctree` on your
+`PATH`:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+tar -xzf enctree-<version>-x86_64-unknown-linux-musl.tar.gz
+install enctree-<version>-x86_64-unknown-linux-musl/enctree ~/.local/bin/
+```
+
+The binaries are not code signed or notarized, so macOS and Windows may ask for confirmation the
+first time you run one.
+
+### Build from source
+
+You need a recent stable Rust toolchain (the package uses the 2024 edition).
+
+```sh
+git clone https://github.com/adipata/enctree
+cd enctree
+cargo install --path .
+```
+
+Formats and optional parts are Cargo features, all on by default: `ber`, `pem`, `cbor`, `json`,
+`jose`, `ttlv`, `clipboard` (system clipboard) and `verify` (signature and MAC checks). For example,
+a build without the cryptography and clipboard dependencies:
+
+```sh
+cargo install --path . --no-default-features --features ber,pem,cbor,json,jose,ttlv
+```
+
+## Usage
+
+```
+enctree [OPTIONS] [FILES]...
+```
+
+Each file opens in its own tab. A file can be binary, PEM, Base64 or hex text. Without any file,
+`enctree` starts an empty one.
+
+```sh
+enctree cert.pem                       # a certificate
+enctree chain.pem token.jws msg.cose   # several files, one tab each
+enctree response.ttlv                  # a KMIP message
+enctree                                # start a new, empty file
+```
+
+| Option | Meaning |
+|---|---|
+| `--oids <FILE>` | A file of OID names to add to the built-in ones. Without it, `oids.txt` in the configuration directory is read when it exists. |
+| `--schema <FILE>` | A schema of your own: an ASN.1 module file for BER/DER, or a `.cddl` file for CBOR. May be given several times. |
+| `--check-schemas` | Print what the loaded schemas define and what in them could not be read, then exit. |
+| `-h`, `--help` | Print help. |
+| `-V`, `--version` | Print the version. |
+
+### A first session
+
+1. Open a file: `enctree cert.pem`.
+2. Move through the tree with the arrow keys. `→` expands a node or goes to its first child, `←`
+   collapses it or goes to its parent. `Shift+→` expands a whole subtree.
+3. Press `Tab` to move the focus between the tree, the detail pane and the hex pane.
+4. Press `/` and type a name, a value, an OID name or hex bytes to search. `n` and `N` step through
+   the hits.
+5. Press `v` to list every problem found in the file, and `V` to check signatures with the keys at
+   hand.
+6. Press `Enter` on a value to edit it, `u` to undo, `Ctrl+S` to save.
+7. Press `?` at any time for the list of keys, and `q` to quit.
+
+## Keys
+
+### Moving around
+
+| Key | Action |
+|---|---|
+| `↑` `↓` | Previous / next visible node |
+| `←` | Collapse, or go to the parent |
+| `→` | Expand, or go to the first child |
+| `PgUp` `PgDn` `Home` `End` | Page up and down, first, last |
+| `Shift+→` / `Shift+←` | Expand / collapse the whole subtree |
+| `Tab` / `Shift+Tab` | Cycle the focus: tree, detail, hex |
+| `/` | Search names, types, values, OID names, hex bytes |
+| `n` / `N` | Next / previous search hit |
+| `Esc` | Clear the search hits |
+| `g` | Go to an offset (decimal or `0x` hex) |
+| `?` | Help |
+| `q` | Quit |
+
+In the hex pane the arrow keys move the byte cursor, and the deepest node covering that byte is
+selected.
+
+### Files
+
+| Key | Action |
+|---|---|
+| `Alt+←` `Alt+→`, `Alt+1`..`9` | Switch file |
+| `Ctrl+O` | Open a file |
+| `Ctrl+N` | New file |
+| `Ctrl+S` | Save |
+| `S` | Save as: choose a name and an encoding (binary, PEM, Base64, hex) |
+| `Ctrl+W` | Close the file |
+| `f` | Choose how the file is read (format), and what as (interpretation) |
+
+### Editing
+
+| Key | Action |
+|---|---|
+| `Enter` or `e` | Edit the value with the default editor for the node |
+| `E` | Choose an editor (hex, text, number, ...) |
+| `t` | Change the tag, key or label |
+| `a` / `i` / `o` | Add inside / before / after the node, from a list of templates |
+| `d` or `Delete` | Delete the node |
+| `Alt+↑` `Alt+↓` | Move the node among its siblings |
+| `y` / `Y` | Copy the node / copy as hex, PEM, ... |
+| `p` / `P` | Paste after / inside |
+| `l` / `w` | Load the node's content from a file / write the node to a file |
+| `x` | Decode the content as... (nested decoding), or remove that decoding |
+| `c` | Canonicalise the node and everything under it (DER, deterministic CBOR) |
+| `C` | Switch between writing new and changed nodes in canonical form or in the style of the file |
+| `u` / `Ctrl+R` | Undo / redo |
+
+### Checking
+
+| Key | Action |
+|---|---|
+| `v` | Validate: list every problem in the file and jump to one |
+| `V` | Verify signatures and MACs with the keys at hand |
+
+<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/editing.png
+     Should show: a value being edited. For example the `notAfter` time of a certificate, or an
+     OBJECT IDENTIFIER, with the editor open over the tree, and the tab title marked as modified.
+     A good alternative is the template list opened with `a` on a SEQUENCE. -->
+![Editing a value in place](docs/screenshots/editing.png)
+
+*Editing a value. The editor fits the field, and the lengths of the enclosing structures follow.*
+
+## Validation and verification
+
+`v` runs the rules that apply to the file: DER for ASN.1, deterministic encoding for CBOR, duplicate
+keys for JSON, and the rules of the structure itself (X.509, CMS, COSE, JOSE, KMIP). The result is a
+list of problems that you can jump to.
+
+`V` checks signatures and MACs. A key that the structure itself names is tried first (a self-signed
+certificate, a COSE `x5chain`, a JOSE `jwk`), then the public keys found in the other open files. To
+verify a certificate against its issuer, open both:
+
+```sh
+enctree leaf.pem issuer.pem
+```
+
+The result says exactly what was checked. It does not judge whether a key should be trusted.
+Supported algorithms are RSA PKCS#1 v1.5 and PSS, ECDSA on P-256 and P-384, Ed25519 and HMAC.
+Structures that need decryption (JWE, COSE_Encrypt, CMS EnvelopedData) are not verified.
+
+<!-- SCREENSHOT PLACEHOLDER: docs/screenshots/verify.png
+     Should show: the result of `V` on a signed structure with its key open in another tab, for
+     example `enctree tests/data/rsa-leaf.pem tests/data/rsa-root.pem`, with the three verdicts
+     (decoded, valid, verified) visible in the detail pane. A COSE_Sign1 or JWS with its nested
+     certificate expanded would also work well here. -->
+![The result of verifying a signature, with the three verdicts](docs/screenshots/verify.png)
+
+*Verification. Decoded, valid and verified are reported separately.*
+
+## Configuration
+
+`enctree` reads its configuration from `$XDG_CONFIG_HOME/enctree/`, or `~/.config/enctree/` when
+`XDG_CONFIG_HOME` is not set. Everything in it is optional.
+
+| Path | Purpose |
+|---|---|
+| `~/.config/enctree/oids.txt` | Your OID names, read at start unless `--oids` is given |
+| `~/.config/enctree/schemas/` | Your schemas: every `.asn`, `.asn1` and `.cddl` file is loaded at start |
+
+The directory is found through the `HOME` variable, on Windows as well. Where `HOME` is not set,
+use `--oids` and `--schema`.
+
+### OID names
+
+One entry per line: the dotted identifier, a name without spaces, and optionally a description.
+Blank lines and lines that start with `#` are skipped. Your entries win over the built-in ones.
+
+```
+# ~/.config/enctree/oids.txt
+1.3.6.1.4.1.99999.1    acmeDeviceId       ACME device identifier
+1.3.6.1.4.1.99999.2    acmePolicy
+```
+
+The names appear in the tree, can be searched for, and can be typed in the OID editor in place of
+the numbers.
+
+### Schemas of your own
+
+A schema names the fields of structures that `enctree` does not know.
+
+- **ASN.1** modules in the basic notation, as printed in the RFCs, for BER and DER. Prose around a
+  module is passed over, so the text of an RFC can often be used as it is. Modules can import from
+  each other. Types are named `Module.Type`.
+- **CDDL** files (`.cddl`) for CBOR. Kinds are named `file#rule`.
+
+Put the files in `~/.config/enctree/schemas/`, or name them on the command line:
+
+```sh
+enctree --schema acme.asn --schema acme-token.cddl message.der
+```
+
+The types appear in the list under `f`, and a document that fits one is read as it automatically.
+To see what your schemas define and what could not be read:
+
+```sh
+enctree --schema acme.asn --check-schemas
+```
+
+## Limits
+
+- Files are read into memory. There is no streaming of very large files.
+- KMIP is supported in the TTLV encoding only, not in its JSON or XML encodings.
+- Verification does not cover ES512 / P-521, or anything that needs decryption.
+- Keys cannot be remapped yet, and there is no command palette.
+
+## Development
+
+```sh
+cargo test                                           # the test suite
+cargo run -- tests/data/rsa-leaf.pem                 # run from the source tree
+cargo run --example dump -- tests/data/ec-pubkey.pem # print a tree without the TUI
+```
+
+The `dump` example prints the tree of each file, which is handy for scripts and bug reports:
+
+```
+tests/data/ec-pubkey.pem
+  PEM PUBLIC KEY    -> BER via Base64
+    SubjectPublicKeyInfo  SEQUENCE    [public key (SubjectPublicKeyInfo)]
+      algorithm  SEQUENCE    (id-ecPublicKey)
+        algorithm  OBJECT IDENTIFIER  1.2.840.10045.2.1  id-ecPublicKey
+        parameters  OBJECT IDENTIFIER  1.2.840.10045.3.1.7  prime256v1
+      subjectPublicKey  BIT STRING  04BCDA049E7F3F20FFA63450B9C9CF6B…
+```
+
+The design, the architecture and the milestones are described in [plan.md](plan.md). Sample files of
+every supported kind are in [tests/data](tests/data).
+
+To publish a release, set the version in `Cargo.toml` and push the matching `v<version>` tag. The
+[release workflow](.github/workflows/release.yml) builds, tests and attaches the binaries.
