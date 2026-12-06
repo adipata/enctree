@@ -21,27 +21,22 @@ pub fn run(mut app: App) -> io::Result<()> {
     let result = (|| {
         while !app.quit {
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
-            if let Event::Key(mut key) = event::read()?
-                && key.kind != KeyEventKind::Release
-            {
-                // A terminal that sends Option or Alt as an Esc prefix
-                // writes Alt+↑ as Esc Esc [ A, which is read as Esc and
-                // then ↑. Nobody types that fast, so an arrow already
-                // waiting behind an Esc is taken as Alt+arrow.
-                if is_bare_esc(&key)
-                    && event::poll(Duration::ZERO)?
-                    && let Event::Key(next) = event::read()?
-                    && next.kind != KeyEventKind::Release
-                {
-                    match meta_arrow(next) {
-                        Some(arrow) => key = arrow,
-                        None => {
-                            app.handle_key(key);
-                            key = next;
-                        }
-                    }
-                }
+            let Some(key) = read_key()? else { continue };
+            if !is_bare_esc(&key) {
                 app.handle_key(key);
+                continue;
+            }
+            // A terminal that sends Option or Alt as an Esc prefix writes
+            // Alt+↑ as Esc Esc [ A. crossterm reads that as Esc, `[`, `A`.
+            // Nobody types that fast, so keys already waiting behind an
+            // Esc are looked at together.
+            let mut burst = vec![key];
+            while burst.len() < 3 && event::poll(Duration::ZERO)? {
+                burst.extend(read_key()?);
+            }
+            match meta_arrow(&burst) {
+                Some(arrow) => app.handle_key(arrow),
+                None => burst.into_iter().for_each(|key| app.handle_key(key)),
             }
         }
         Ok(())
@@ -50,40 +45,70 @@ pub fn run(mut app: App) -> io::Result<()> {
     result
 }
 
+/// The next event, if it is a key going down.
+fn read_key() -> io::Result<Option<KeyEvent>> {
+    Ok(match event::read()? {
+        Event::Key(key) if key.kind != KeyEventKind::Release => Some(key),
+        _ => None,
+    })
+}
+
 fn is_bare_esc(key: &KeyEvent) -> bool {
     key.code == KeyCode::Esc && key.modifiers.is_empty()
 }
 
-/// The key that follows an Esc in the same burst of input, as Alt+arrow if
-/// it is an arrow key.
-fn meta_arrow(mut next: KeyEvent) -> Option<KeyEvent> {
-    matches!(
-        next.code,
-        KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right
-    )
-    .then(|| {
-        next.modifiers |= KeyModifiers::ALT;
-        next
-    })
+/// Alt+arrow, if that is what the keys that arrived together with an Esc
+/// spell: Esc and an arrow, or Esc, `[` and the arrow's letter.
+fn meta_arrow(burst: &[KeyEvent]) -> Option<KeyEvent> {
+    let code = match burst.iter().map(|key| key.code).collect::<Vec<_>>()[..] {
+        [
+            KeyCode::Esc,
+            code @ (KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right),
+        ] => code,
+        [KeyCode::Esc, KeyCode::Char('['), KeyCode::Char(letter)] => match letter {
+            'A' => KeyCode::Up,
+            'B' => KeyCode::Down,
+            'C' => KeyCode::Right,
+            'D' => KeyCode::Left,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(KeyEvent::new(code, KeyModifiers::ALT))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn keys(codes: &[KeyCode]) -> Vec<KeyEvent> {
+        codes
+            .iter()
+            .map(|code| KeyEvent::new(*code, KeyModifiers::NONE))
+            .collect()
+    }
+
     #[test]
-    fn an_arrow_behind_esc_is_alt_arrow() {
-        let up = meta_arrow(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
-        assert_eq!(up.code, KeyCode::Up);
-        assert_eq!(up.modifiers, KeyModifiers::ALT);
-        assert!(meta_arrow(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)).is_none());
-        assert!(is_bare_esc(&KeyEvent::new(
-            KeyCode::Esc,
-            KeyModifiers::NONE
-        )));
-        assert!(!is_bare_esc(&KeyEvent::new(
-            KeyCode::Esc,
-            KeyModifiers::ALT
-        )));
+    fn arrows_behind_esc_are_alt_arrows() {
+        let alt = |code| Some(KeyEvent::new(code, KeyModifiers::ALT));
+        let esc = KeyCode::Esc;
+        assert_eq!(meta_arrow(&keys(&[esc, KeyCode::Up])), alt(KeyCode::Up));
+        for (letter, arrow) in [
+            ('A', KeyCode::Up),
+            ('B', KeyCode::Down),
+            ('C', KeyCode::Right),
+            ('D', KeyCode::Left),
+        ] {
+            let burst = keys(&[esc, KeyCode::Char('['), KeyCode::Char(letter)]);
+            assert_eq!(meta_arrow(&burst), alt(arrow));
+        }
+        assert_eq!(meta_arrow(&keys(&[esc])), None);
+        assert_eq!(meta_arrow(&keys(&[esc, KeyCode::Char('q')])), None);
+        assert_eq!(
+            meta_arrow(&keys(&[esc, KeyCode::Char('['), KeyCode::Char('Z')])),
+            None
+        );
+        assert!(is_bare_esc(&KeyEvent::new(esc, KeyModifiers::NONE)));
+        assert!(!is_bare_esc(&KeyEvent::new(esc, KeyModifiers::ALT)));
     }
 }
