@@ -1,8 +1,9 @@
 # enctree release: tag push, manual dispatch or a pull request that touches the build →
 # per-target matrix (Linux, macOS, Windows) → release build → smoke test on every OS →
 # archives + SHA256SUMS. Only a pushed `v<version>` tag (matching the `[package] version`
-# of Cargo.toml) publishes a GitHub release; a manual dispatch or a pull request is a dry
-# run that builds, checks and uploads workflow artifacts. Code signing and notarization
+# of Cargo.toml) publishes a GitHub release, or adds the assets to the release if one was
+# already created for the tag; a manual dispatch or a pull request is a dry run that
+# builds, checks and uploads workflow artifacts. Code signing and notarization
 # are out of scope.
 #
 # Every step's logic lives in scripts/release/*.sh, so it runs the same way locally:
@@ -170,6 +171,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+        # A release made by hand in the GitHub UI (which is also what creates the tag there)
+        # already exists when this runs: add the assets to it and leave its title and notes
+        # alone. --clobber makes a re-run replace assets instead of failing on them.
         run: |
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "enctree $VERSION" --generate-notes
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "enctree $VERSION" --generate-notes
+          fi
