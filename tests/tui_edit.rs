@@ -608,7 +608,7 @@ fn nodes_are_retagged_deleted_and_moved() {
     s.char('d');
     assert!(s.text().contains("(empty)"));
     assert!(s.doc().buffer.is_empty());
-    for _ in 0..9 {
+    for _ in 0..11 {
         s.char('u');
     }
     assert_eq!(
