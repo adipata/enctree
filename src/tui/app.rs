@@ -647,6 +647,12 @@ impl App {
             }
             KeyCode::Right if alt && count > 0 => self.switch_file((self.active + 1) % count),
             KeyCode::Char(c @ '1'..='9') if alt => self.switch_file(c as usize - '1' as usize),
+            // Terminal.app on macOS sends Option+← and Option+→ as Esc b and
+            // Esc f, which arrive here as Alt+b and Alt+f.
+            KeyCode::Char('b') if alt && count > 0 => {
+                self.switch_file((self.active + count - 1) % count)
+            }
+            KeyCode::Char('f') if alt && count > 0 => self.switch_file((self.active + 1) % count),
             KeyCode::Char(_) if alt => {}
             KeyCode::Tab => {
                 self.focus = match self.focus {
@@ -681,6 +687,10 @@ impl App {
             }
             KeyCode::Char('x') => self.open_node_picker(),
             KeyCode::Char('f') => self.open_file_picker(),
+            // The same as Alt+← and Alt+→, for terminals that keep Alt or
+            // Option to themselves.
+            KeyCode::Char(',') if count > 0 => self.switch_file((self.active + count - 1) % count),
+            KeyCode::Char('.') if count > 0 => self.switch_file((self.active + 1) % count),
             KeyCode::Esc => {
                 if let Some(view) = self.view_mut() {
                     view.clear_hits();
