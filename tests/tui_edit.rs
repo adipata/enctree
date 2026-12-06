@@ -586,6 +586,17 @@ fn nodes_are_retagged_deleted_and_moved() {
         s.doc().buffer,
         [0xa5, 0x08, 0x05, 0x00, 0x02, 0x01, 0x01, 0x04, 0x01, 0xaa]
     );
+    // `J` and `K` move it too, without a modifier.
+    s.char('J');
+    assert_eq!(
+        s.tree()[1..],
+        ["• NULL", "• OCTET STRING  AA", "• INTEGER  1 *"]
+    );
+    s.char('K');
+    assert_eq!(
+        s.tree()[1..],
+        ["• NULL", "• INTEGER  1 *", "• OCTET STRING  AA"]
+    );
 
     s.char('d');
     assert_eq!(s.selected_line(), "• OCTET STRING  AA");
@@ -597,7 +608,7 @@ fn nodes_are_retagged_deleted_and_moved() {
     s.char('d');
     assert!(s.text().contains("(empty)"));
     assert!(s.doc().buffer.is_empty());
-    for _ in 0..9 {
+    for _ in 0..11 {
         s.char('u');
     }
     assert_eq!(

@@ -342,6 +342,17 @@ fn several_files_in_tabs() {
     screen.key_mod(KeyCode::Left, KeyModifiers::ALT);
     assert_eq!(screen.app.active, 2);
 
+    // What Terminal.app on macOS sends for Option+→ and Option+←, and the
+    // keys that need no modifier.
+    screen.key_mod(KeyCode::Char('f'), KeyModifiers::ALT);
+    assert_eq!(screen.app.active, 0);
+    screen.key_mod(KeyCode::Char('b'), KeyModifiers::ALT);
+    assert_eq!(screen.app.active, 2);
+    screen.key(KeyCode::Char('.'));
+    assert_eq!(screen.app.active, 0);
+    screen.key(KeyCode::Char(','));
+    assert_eq!(screen.app.active, 2);
+
     // Closing files one by one ends the session.
     screen.key_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
     assert_eq!(screen.app.views.len(), 2);

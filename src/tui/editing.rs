@@ -487,6 +487,9 @@ impl App {
             _ if ctrl || alt => return false,
             KeyCode::Enter | KeyCode::Char('e') => self.edit_selected(),
             KeyCode::Char('E') => self.editor_picker(),
+            // The same as Alt+↑ and Alt+↓, which not every terminal sends.
+            KeyCode::Char('K') => self.move_selected(false),
+            KeyCode::Char('J') => self.move_selected(true),
             KeyCode::Char('t') => self.edit_tag(),
             KeyCode::Char('a') => self.template_picker('a'),
             KeyCode::Char('i') => self.template_picker('i'),
@@ -839,7 +842,7 @@ impl App {
         });
     }
 
-    /// `Alt+↑`, `Alt+↓`: the selected node among its siblings.
+    /// `Alt+↑`, `Alt+↓` (or `K`, `J`): the selected node among its siblings.
     fn move_selected(&mut self, down: bool) {
         let Some((at, _)) = self.selection() else {
             return;
