@@ -158,3 +158,32 @@ fn a_part_is_edited_and_the_edit_undone() {
     assert!(s.app.view().unwrap().doc.buffer == MLDSA_PK);
     assert!(s.text().contains("rho  bytes  48683D91"), "{}", s.text());
 }
+
+#[test]
+fn a_point_says_how_it_is_written() {
+    let mut s = Screen::with(include_bytes!("data/ec-pubkey.pem"));
+    s.find("P-256 public point");
+    let text = s.text();
+    for line in [
+        "layout  SEC 1, 2.3.3: Elliptic-Curve-Point-to-Octet-String",
+        "form    at 0    1 bytes  how the point is written",
+        "X       at 1   32 bytes  X coordinate",
+        "Y       at 33  32 bytes  Y coordinate",
+    ] {
+        assert!(text.contains(line), "{line} in\n{text}");
+    }
+    s.find("form");
+    assert!(s.text().contains("means   uncompressed"), "{}", s.text());
+}
+
+#[test]
+fn a_type_code_has_its_name() {
+    let mut s = Screen::with(include_bytes!("data/hss-lms-pub.pem"));
+    s.find("lmots");
+    let text = s.text();
+    assert!(text.contains("means   LMOTS_SHA256_N32_W8"), "{text}");
+    assert!(
+        text.contains("part    LM-OTS type: hash and Winternitz width"),
+        "{text}"
+    );
+}

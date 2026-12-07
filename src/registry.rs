@@ -267,7 +267,7 @@ impl Registry {
         let mut doc = format.decode_under(layer, parent, bytes, opts);
         self.refresh(&mut doc);
         if depth + 1 < opts.max_layers {
-            self.expand(&mut doc, format, opts, depth, false);
+            self.expand(&mut doc, format, opts, depth, false, None);
         }
         Some(doc)
     }
@@ -288,7 +288,7 @@ impl Registry {
         }
         self.refresh(&mut doc);
         if depth + 1 < opts.max_layers {
-            self.expand(&mut doc, format, opts, depth, false);
+            self.expand(&mut doc, format, opts, depth, false, None);
         }
         doc
     }
@@ -552,7 +552,53 @@ impl Registry {
         if depth + 1 < opts.max_layers
             && let Some(format) = self.format(doc.format)
         {
-            self.expand(doc, format, opts, depth, true);
+            self.expand(doc, format, opts, depth, true, None);
+        }
+    }
+
+    /// Brings the nested documents in line with what the interpretation
+    /// points at now, after a change. One it pointed at whose host it no
+    /// longer says carries it goes, and the content is read as it would
+    /// be when the file is opened. A guess gives way where it now says
+    /// something else, as it would then. One that is missing is
+    /// attached. Without this a document would be read differently
+    /// after an edit than after saving and opening it again, and an
+    /// undo would find another tree than the one its positions are for.
+    pub fn resync(&self, doc: &mut Document, opts: &DecodeOpts, depth: usize) {
+        let Some(format) = self.format(doc.format) else {
+            return;
+        };
+        let hinted: HashMap<NodeId, FormatId> = doc
+            .interp
+            .hints
+            .iter()
+            .map(|h| (h.node, h.format))
+            .collect();
+        let stale: Vec<NodeId> = doc
+            .live()
+            .filter(|(id, node)| {
+                node.embedded
+                    .as_ref()
+                    .is_some_and(|e| match hinted.get(id) {
+                        Some(format) => {
+                            *format != e.doc.format
+                                && matches!(e.origin, Origin::Interpreter | Origin::Suggested)
+                        }
+                        None => e.origin == Origin::Interpreter,
+                    })
+            })
+            .map(|(id, _)| id)
+            .collect();
+        for &id in &stale {
+            doc.nodes[id].embedded = None;
+        }
+        if !stale.is_empty() {
+            doc.finish();
+        }
+        if depth + 1 < opts.max_layers {
+            self.expand(doc, format, opts, depth, false, Some(&stale));
+            let hinted: Vec<NodeId> = hinted.into_keys().collect();
+            self.expand(doc, format, opts, depth, true, Some(&hinted));
         }
     }
 
@@ -563,7 +609,7 @@ impl Registry {
 
     /// Attaches nested documents where the format points at them. With
     /// `only_missing`, guesses are left out and nodes that carry a
-    /// document keep it.
+    /// document keep it. With `among`, only these nodes are looked at.
     fn expand(
         &self,
         doc: &mut Document,
@@ -571,8 +617,15 @@ impl Registry {
         opts: &DecodeOpts,
         depth: usize,
         only_missing: bool,
+        among: Option<&[NodeId]>,
     ) {
+        if among.is_some_and(|nodes| nodes.is_empty()) {
+            return;
+        }
         let mut sites = self.sites(doc, format);
+        if let Some(nodes) = among {
+            sites.retain(|site| nodes.contains(&site.node));
+        }
         if only_missing {
             sites.retain(|site| {
                 site.origin != Origin::Suggested && doc.node(site.node).embedded.is_none()

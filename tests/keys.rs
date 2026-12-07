@@ -3,7 +3,7 @@
 #![cfg(all(feature = "ber", feature = "pem"))]
 
 use enctree::core::{Confidence, Document, FormatId, Severity, Source};
-use enctree::edit::{self, EditOp, Editor, TreePath};
+use enctree::edit::{self, EditOp, Editor, History, TreePath};
 use enctree::format::{DecodeOpts, Edit, EditorKind};
 use enctree::registry::{Candidate, Registry};
 
@@ -20,6 +20,20 @@ const MLKEM_EK: &[u8] = include_bytes!("data/mlkem768.ek");
 const MLKEM_DK: &[u8] = include_bytes!("data/mlkem768.dk");
 const SLHDSA_PUB: &[u8] = include_bytes!("data/slhdsa-sha2-128s-pub.pem");
 const SLHDSA_PRIV: &[u8] = include_bytes!("data/slhdsa-sha2-128s-priv.pem");
+
+const EC_PUB: &[u8] = include_bytes!("data/ec-pubkey.pem");
+const EC_COMPRESSED: &[u8] = include_bytes!("data/ec-p256-compressed.pem");
+const EC_SEC1: &[u8] = include_bytes!("data/ec-p256-sec1.pem");
+const EC_PKCS8: &[u8] = include_bytes!("data/ec-p256-pkcs8.pem");
+const P384_CERT: &[u8] = include_bytes!("data/p384-root.pem");
+const ED25519_CERT: &[u8] = include_bytes!("data/ed25519-root.pem");
+const ED25519_PKCS8: &[u8] = include_bytes!("data/ed25519-pkcs8.pem");
+const ED448_PUB: &[u8] = include_bytes!("data/ed448-pub.pem");
+const X25519_PUB: &[u8] = include_bytes!("data/x25519-pub.pem");
+const X25519_PKCS8: &[u8] = include_bytes!("data/x25519-pkcs8.pem");
+const HSS_PUB: &[u8] = include_bytes!("data/hss-lms-pub.pem");
+const XMSS_PUB: &[u8] = include_bytes!("data/xmss-pub.pem");
+const XMSSMT_PUB: &[u8] = include_bytes!("data/xmssmt-pub.pem");
 
 struct Fixture {
     registry: Registry,
@@ -58,6 +72,21 @@ impl Fixture {
                 let name = node.label.as_ref().map_or("", |l| l.name.as_str());
                 let kind = self.registry.type_name(layer, path.id);
                 out.push(format!("{name} {kind} {}", node.span.content_len));
+            }
+        });
+        out
+    }
+
+    /// What the parts of the keys in a document are said to mean, for
+    /// those that are numbers with names.
+    fn meanings(&self, doc: &Document) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        doc.walk(|_, layer, node| {
+            if self.registry.format(layer.format).unwrap().exacting()
+                && let Some(label) = &node.label
+                && let Some(meaning) = &label.meaning
+            {
+                out.push((label.name.clone(), meaning.clone()));
             }
         });
         out
@@ -426,11 +455,269 @@ fn key_formats_are_offered_for_bytes_of_their_sizes_only() {
     assert_eq!(offered(&noise(1952)), ["mldsa-pub"]);
     assert_eq!(offered(&noise(1000)), [] as [&str; 0]);
     // Not proposed, but there to be chosen.
-    assert_eq!(offered(&noise(32)), ["mldsa-priv", "slhdsa-pub"]);
+    assert_eq!(
+        offered(&noise(32)),
+        [
+            "mldsa-priv",
+            "slhdsa-pub",
+            "eddsa-pub",
+            "eddsa-priv",
+            "xdh-pub",
+            "xdh-priv"
+        ]
+    );
     assert_eq!(
         offered(&noise(64)),
         ["mlkem-priv", "slhdsa-pub", "slhdsa-priv"]
     );
+    // A point says in its first byte how it is written.
+    let point = |lead: u8| [&[lead][..], &noise(64)].concat();
+    assert_eq!(offered(&point(4)), ["ec-point"]);
+    assert_eq!(offered(&point(5)), [] as [&str; 0]);
     let doc = f.open_as(&noise(64), "slhdsa-priv");
     assert_eq!(f.keys(&doc)[0], " SLH-DSA private key 64");
+}
+
+#[test]
+fn an_elliptic_curve_point_is_a_form_and_coordinates() {
+    let f = Fixture::new();
+    let doc = f.open(EC_PUB);
+    assert_eq!(
+        f.keys(&doc),
+        lines(&[
+            " P-256 public point 65",
+            "form bytes 1",
+            "X bytes 32",
+            "Y bytes 32"
+        ])
+    );
+    assert_eq!(
+        f.meanings(&doc),
+        [("form".to_string(), "uncompressed".to_string())]
+    );
+    // Compressed: X and the parity of Y.
+    let doc = f.open(EC_COMPRESSED);
+    assert_eq!(
+        f.keys(&doc),
+        lines(&[
+            " P-256 public point, compressed 33",
+            "form bytes 1",
+            "X bytes 32"
+        ])
+    );
+    let form = &f.meanings(&doc)[0].1;
+    assert!(form.starts_with("compressed, Y is "), "{form}");
+    // In a certificate, on another curve.
+    assert_eq!(f.keys(&f.open(P384_CERT))[0], " P-384 public point 97");
+    // The public key a SEC 1 private key carries. Inside PKCS#8 the
+    // curve is named outside the structure that holds the point, so
+    // only its size is known.
+    assert_eq!(f.keys(&f.open(EC_SEC1))[0], " P-256 public point 65");
+    assert_eq!(f.keys(&f.open(EC_PKCS8))[0], " EC public point 65");
+    for sample in [EC_PUB, EC_COMPRESSED, P384_CERT, EC_SEC1, EC_PKCS8] {
+        assert_eq!(f.problems(&f.open(sample)), []);
+    }
+}
+
+#[test]
+fn a_point_that_does_not_fit_its_curve_is_reported() {
+    let f = Fixture::new();
+    let ec = |curve: &[u8], point: &[u8]| {
+        // id-ecPublicKey, then the curve.
+        let algorithm = [
+            &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01][..],
+            curve,
+        ]
+        .concat();
+        let algorithm = [&[0x30, algorithm.len() as u8][..], &algorithm].concat();
+        let bits = [&[0x03, point.len() as u8 + 1, 0][..], point].concat();
+        let body = [algorithm, bits].concat();
+        [&[0x30, body.len() as u8][..], &body].concat()
+    };
+    let p256 = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+    let p384 = [0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+    let point = |lead: u8, len: usize| [&[lead][..], &noise(len)].concat();
+    // A point of P-256 under the name of P-384.
+    let doc = f.open(&ec(&p384, &point(4, 64)));
+    assert_eq!(f.keys(&doc)[0], " EC public point 65");
+    assert_eq!(
+        f.problems(&doc),
+        [(
+            "key.set",
+            "named P-384 by what carries it, whose public point is 49 or 97 bytes; \
+             65 bytes is the size of an EC public point"
+                .to_string()
+        )]
+    );
+    // A first byte that is no form of point.
+    let doc = f.open(&ec(&p256, &point(5, 64)));
+    assert_eq!(
+        f.problems(&doc),
+        [(
+            "key.layout",
+            "starts with 05, which is not how an EC public point of 65 bytes starts".to_string()
+        )]
+    );
+}
+
+#[test]
+fn edwards_and_montgomery_keys_are_one_part_with_a_name() {
+    let f = Fixture::new();
+    assert_eq!(
+        f.keys(&f.open(ED25519_CERT)),
+        lines(&[" Ed25519 public key 32", "A bytes 32"])
+    );
+    assert_eq!(
+        f.keys(&f.open(ED448_PUB)),
+        lines(&[" Ed448 public key 57", "A bytes 57"])
+    );
+    assert_eq!(
+        f.keys(&f.open(X25519_PUB)),
+        lines(&[" X25519 public key 32", "u bytes 32"])
+    );
+    // RFC 8410: the privateKey holds an OCTET STRING that holds the key.
+    assert_eq!(
+        f.keys(&f.open(ED25519_PKCS8)),
+        lines(&[" Ed25519 private key 32", "seed bytes 32"])
+    );
+    assert_eq!(
+        f.keys(&f.open(X25519_PKCS8)),
+        lines(&[" X25519 private key 32", "k bytes 32"])
+    );
+    for sample in [
+        ED25519_CERT,
+        ED448_PUB,
+        X25519_PUB,
+        ED25519_PKCS8,
+        X25519_PKCS8,
+    ] {
+        assert_eq!(f.problems(&f.open(sample)), []);
+    }
+}
+
+#[test]
+fn hash_based_public_keys_name_their_parameters() {
+    let f = Fixture::new();
+    let doc = f.open(HSS_PUB);
+    assert_eq!(
+        f.keys(&doc),
+        lines(&[
+            " HSS/LMS public key 60",
+            "L bytes 4",
+            "lms bytes 4",
+            "lmots bytes 4",
+            "I bytes 16",
+            "T[1] bytes 32",
+        ])
+    );
+    let pair = |name: &str, meaning: &str| (name.to_string(), meaning.to_string());
+    assert_eq!(
+        f.meanings(&doc),
+        [
+            pair("L", "1 level of trees"),
+            pair("lms", "LMS_SHA256_M32_H5"),
+            pair("lmots", "LMOTS_SHA256_N32_W8"),
+        ]
+    );
+    let doc = f.open(XMSS_PUB);
+    assert_eq!(
+        f.keys(&doc),
+        lines(&[
+            " XMSS public key 68",
+            "OID bytes 4",
+            "root bytes 32",
+            "SEED bytes 32"
+        ])
+    );
+    assert_eq!(f.meanings(&doc), [pair("OID", "XMSS-SHA2_10_256")]);
+    let doc = f.open(XMSSMT_PUB);
+    assert_eq!(f.keys(&doc)[0], " XMSS^MT public key 68");
+    assert_eq!(f.meanings(&doc), [pair("OID", "XMSSMT-SHA2_20/2_256")]);
+    for sample in [HSS_PUB, XMSS_PUB, XMSSMT_PUB] {
+        assert_eq!(f.problems(&f.open(sample)), []);
+    }
+}
+
+/// The tree after an edit is the tree of the bytes after the edit,
+/// also where a part changes its size or the first byte its meaning.
+#[test]
+fn a_key_is_read_again_as_a_whole_after_an_edit() {
+    let f = Fixture::new();
+    let same_as_reopened = |doc: &Document| {
+        let fresh = f.open(&doc.buffer);
+        assert_eq!(f.keys(doc), f.keys(&fresh));
+        assert_eq!(f.problems(doc), f.problems(&fresh));
+    };
+    let original = f.registry.encode(&f.open(EC_PUB));
+    let mut doc = f.open(EC_PUB);
+    // The PEM block, SubjectPublicKeyInfo, subjectPublicKey, the point,
+    // its form.
+    let form: TreePath = vec![0, 0, 1, 0, 0];
+    f.edit(&mut doc, &form, "05", false).unwrap();
+    assert_eq!(f.keys(&doc), lines(&[" EC public point 65", " bytes 65"]));
+    same_as_reopened(&doc);
+    // And back: the parts are there again.
+    let back = hex_of(&doc, &[0, 0, 1, 0, 0]).replacen("05", "04", 1);
+    f.edit(&mut doc, &vec![0, 0, 1, 0, 0], &back, false)
+        .unwrap();
+    assert_eq!(f.keys(&doc).len(), 4);
+    assert!(f.registry.encode(&doc) == original);
+
+    // A part of another size: the key is no longer one of P-256.
+    f.edit(&mut doc, &vec![0, 0, 1, 0, 1], "ABCD", true)
+        .unwrap();
+    assert_eq!(f.keys(&doc), lines(&[" EC public point 35", " bytes 35"]));
+    same_as_reopened(&doc);
+}
+
+/// The content of the node at a path, as hex digits.
+fn hex_of(doc: &Document, at: &[usize]) -> String {
+    let node = edit::node_at(doc, at).unwrap();
+    let (layer, _) = doc.resolve(&node).unwrap();
+    layer
+        .content(node.id)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
+}
+
+/// What an interpretation no longer points at is no longer read as a
+/// key, and is again when the edit is undone.
+#[test]
+fn a_key_follows_the_algorithm_named_for_it() {
+    let f = Fixture::new();
+    let editor = Editor {
+        registry: &f.registry,
+        opts: &f.opts,
+    };
+    let mut doc = f.open(HSS_PUB);
+    let mut history = History::default();
+    assert_eq!(f.keys(&doc).len(), 6);
+    // The algorithm: the PEM block, SubjectPublicKeyInfo, algorithm,
+    // its identifier. Made that of XMSS, of which 60 bytes are no key.
+    let algorithm: TreePath = vec![0, 0, 0, 0];
+    let mut set = |doc: &mut Document, content: Vec<u8>| {
+        let op = EditOp::SetValue {
+            at: algorithm.clone(),
+            content,
+        };
+        history.record(editor.apply(doc, &op).unwrap().inverse);
+    };
+    set(
+        &mut doc,
+        vec![0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x06, 0x22],
+    );
+    assert_eq!(f.keys(&doc), lines(&[" XMSS public key 60", " bytes 60"]));
+    assert_eq!(f.keys(&doc), f.keys(&f.open(&doc.buffer)));
+    // An algorithm with no key format at all.
+    set(&mut doc, vec![0x2a, 0x03]);
+    assert_eq!(f.keys(&doc), [] as [String; 0]);
+    assert_eq!(f.keys(&doc), f.keys(&f.open(&doc.buffer)));
+    // Undone, step by step.
+    history.undo(&editor, &mut doc).unwrap();
+    assert_eq!(f.keys(&doc)[0], " XMSS public key 60");
+    history.undo(&editor, &mut doc).unwrap();
+    assert_eq!(f.keys(&doc).len(), 6);
+    assert_eq!(f.keys(&doc)[0], " HSS/LMS public key 60");
+    assert!(doc.buffer == HSS_PUB);
 }

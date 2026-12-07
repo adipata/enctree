@@ -648,6 +648,50 @@ impl Editor<'_> {
         }
     }
 
+    /// A change inside a layer whose format reads its documents as a
+    /// whole, as a change of the whole layer: where its roots hang in
+    /// the tree, how many there are, and the bytes of the layer after
+    /// the change. `None` for any other change.
+    fn whole_layer(
+        &self,
+        doc: &Document,
+        parent: &[usize],
+        index: usize,
+        count: usize,
+        bytes: &[u8],
+    ) -> Result<Option<(TreePath, usize, Vec<u8>)>, String> {
+        let site = site(doc, parent)?;
+        let layer = doc.layer(&site.hosts).ok_or("no such node")?;
+        if !self.format(layer)?.rigid() {
+            return Ok(None);
+        }
+        let current = siblings(layer, site.parent);
+        let end = index.checked_add(count).filter(|&end| end <= current.len());
+        let end = end.ok_or("no such node")?;
+        if site.parent.is_none() && index == 0 && end == current.len() {
+            return Ok(None);
+        }
+        // Where in the bytes of the layer the children in question lie.
+        let close = match site.parent {
+            Some(parent) => layer.nodes[parent].span.content().end,
+            None => layer.buffer.len(),
+        };
+        let from = current
+            .get(index)
+            .map_or(close, |&id| layer.nodes[id].span.offset);
+        let to = match end.checked_sub(1).filter(|_| count > 0) {
+            Some(last) => layer.nodes[current[last]].span.end(),
+            None => from,
+        };
+        let buffer = &layer.buffer;
+        let whole = [&buffer[..from], bytes, &buffer[to..]].concat();
+        let depth = site
+            .parent
+            .map_or(0, |parent| 1 + layer.ancestors(parent).count());
+        let host = parent[..parent.len() - depth].to_vec();
+        Ok(Some((host, layer.roots.len(), whole)))
+    }
+
     /// Replaces `count` children of `parent`, from `index` on, by the
     /// elements in `bytes`. One node replaced by one node keeps its id.
     fn splice(
@@ -660,6 +704,16 @@ impl Editor<'_> {
         restore: Option<&Restore>,
     ) -> Result<Applied, String> {
         let child = |i: usize| parent.iter().copied().chain([i]).collect::<TreePath>();
+        if let Some((host, roots, whole)) = self.whole_layer(doc, parent, index, count, bytes)? {
+            let mut applied = self.splice(doc, &host, 0, roots, &whole, restore)?;
+            // Where the tree still has the place that was changed, that
+            // is the node to look at, not the whole key.
+            let target = child(index);
+            if node_at(doc, &target).is_some() {
+                applied.select = Some(target);
+            }
+            return Ok(applied);
+        }
         let mut headers = Vec::new();
         headers_above(doc, parent, &mut headers);
         let embeds = embeds_under(
@@ -846,6 +900,12 @@ impl Editor<'_> {
             if !self.format(layer)?.structural() {
                 return Err("there is nothing to move here".to_string());
             }
+            if self.format(layer)?.rigid() {
+                return Err(format!(
+                    "the parts of {} have their places",
+                    self.format(layer)?.name()
+                ));
+            }
             tile_roots(layer);
             siblings_mut(layer, source.parent).remove(*old_index);
         }
@@ -928,6 +988,7 @@ impl Editor<'_> {
             };
             commit(format, layer);
             self.registry.refresh(layer);
+            self.registry.resync(layer, self.opts, depth);
             if expand {
                 self.registry.expand_missing(layer, self.opts, depth);
             }

@@ -130,13 +130,18 @@ fn extensions_are_suggested_as_nested_encodings() {
     assert!(suggested >= 14, "{suggested}");
     assert!(clean);
 
-    // An EC public key is a point, not an encoding: nothing is suggested.
+    // An EC public key is a point, not an encoding: no encoding is
+    // suggested for it. The schema says it is a point, which is read
+    // into its form and coordinates.
     let leaf = &doc.node(doc.roots[1]).embedded.as_ref().unwrap().doc;
     let tbs = leaf.node(leaf.roots[0]).children[0];
     let spki = leaf.node(tbs).children[6];
     let key = leaf.node(spki).children[1];
     assert_eq!(leaf.node(key).value, Value::BitString { unused_bits: 0 });
-    assert!(leaf.node(key).embedded.is_none());
+    let point = leaf.node(key).embedded.as_ref().unwrap();
+    assert_eq!(point.doc.format.0, "ec-point");
+    assert_eq!(point.origin, Origin::Interpreter);
+    assert_eq!(point.skip, 1);
 
     // Its RSA signature is a number, not an encoding either.
     let signature = leaf.node(leaf.roots[0]).children[2];

@@ -287,7 +287,7 @@ impl Interpreter for Asn1 {
                     Some((format, set)) => Hint {
                         node,
                         format,
-                        kind: Some(set),
+                        kind: set.or_else(|| curve_near(doc, node)),
                     },
                     None => Hint {
                         node,
@@ -305,6 +305,22 @@ impl Interpreter for Asn1 {
     fn templates(&self, _doc: &Document, _parent: Option<NodeId>) -> Vec<Template> {
         templates()
     }
+}
+
+/// The curve a point belongs to: the one named beside it, in the
+/// parameters of the algorithm of a SubjectPublicKeyInfo or in those of
+/// a SEC 1 private key.
+fn curve_near(doc: &Document, point: NodeId) -> Option<&'static str> {
+    let named = |id: NodeId| match &doc.node(id).value {
+        Value::Oid(oid) => crate::format::key::curve(oid),
+        _ => None,
+    };
+    doc.ancestors(point).take(2).find_map(|holder| {
+        let children = &doc.node(holder).children;
+        children.iter().find_map(|&child| {
+            named(child).or_else(|| doc.node(child).children.iter().find_map(|&c| named(c)))
+        })
+    })
 }
 
 /// The child of a node that the matcher gave a name.

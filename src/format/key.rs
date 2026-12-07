@@ -3,11 +3,15 @@
 //! parameter set a key belongs to. ML-KEM (FIPS 203), ML-DSA (FIPS 204)
 //! and SLH-DSA (FIPS 205) keys are of this kind, bare in a file or in
 //! the BIT STRING of a SubjectPublicKeyInfo and the OCTET STRING of a
-//! PKCS#8 structure.
+//! PKCS#8 structure. So are elliptic curve points, the keys of Ed25519
+//! and X25519 and their larger relatives, and the public keys of the
+//! hash-based signatures HSS/LMS and XMSS.
 //!
 //! There is one format for the public keys and one for the private keys
-//! of each family. Within a format the length decides the layout, so a
-//! document can be decoded again from its bytes alone, as editing needs.
+//! of each family. Within a format the length decides the layout (for a
+//! curve point, with its first byte), so a document can be decoded again
+//! from its bytes alone. Editing relies on that: the format is rigid,
+//! and a key is read again as a whole after every change.
 //! What carries a key may also name its parameter set: that arrives as
 //! the kind the host gives the document, and is checked against the
 //! length.
@@ -67,6 +71,8 @@ struct Part {
     /// The parts of a part: the public key inside an ML-KEM private key.
     parts: Vec<Part>,
     packed: Option<Packed>,
+    /// What the value says, where it is a number with a name.
+    meaning: Option<fn(&[u8]) -> String>,
 }
 
 impl Part {
@@ -78,7 +84,13 @@ impl Part {
             detail: None,
             parts: Vec::new(),
             packed: None,
+            meaning: None,
         }
+    }
+
+    fn means(mut self, meaning: fn(&[u8]) -> String) -> Self {
+        self.meaning = Some(meaning);
+        self
     }
 
     fn detail(mut self, detail: impl Into<String>) -> Self {
@@ -107,6 +119,7 @@ impl Part {
             detail: None,
             parts,
             packed: None,
+            meaning: None,
         }
     }
 }
@@ -120,6 +133,9 @@ struct Layout {
     spec: &'static str,
     /// The parameter sets whose keys have this layout.
     sets: Vec<&'static str>,
+    /// The values the first byte can have, where it says which layout
+    /// of several of one size this is; empty where any will do.
+    lead: &'static [u8],
     parts: Vec<Part>,
 }
 
@@ -140,6 +156,11 @@ impl Layout {
         }
         bytes.len() == self.total() && check(&self.parts, bytes)
     }
+
+    fn fits(&self, bytes: &[u8]) -> bool {
+        bytes.len() == self.total()
+            && (self.lead.is_empty() || bytes.first().is_some_and(|b| self.lead.contains(b)))
+    }
 }
 
 /// The public or the private keys of a family of algorithms.
@@ -149,22 +170,33 @@ pub struct Family {
     name: &'static str,
     /// `ML-DSA`.
     short: &'static str,
+    /// Whether a file of the size of a key is taken for one. Not where
+    /// the keys are short, or have nothing that tells them from noise.
+    detected: bool,
     layouts: Vec<Layout>,
 }
 
 impl Family {
-    fn layout(&self, len: usize) -> Option<&Layout> {
-        self.layouts.iter().find(|l| l.total() == len)
+    fn layout(&self, bytes: &[u8]) -> Option<&Layout> {
+        self.layouts.iter().find(|l| l.fits(bytes))
+    }
+
+    /// Whether some key of the family has this size.
+    fn has_size(&self, len: usize) -> bool {
+        self.layouts.iter().any(|l| l.total() == len)
     }
 
     /// The sizes of the keys of a parameter set, or of all of them.
     fn sizes(&self, set: Option<&str>) -> String {
-        let sizes: Vec<String> = self
+        let mut sizes: Vec<usize> = self
             .layouts
             .iter()
             .filter(|l| set.is_none_or(|set| l.sets.contains(&set)))
-            .map(|l| l.total().to_string())
+            .map(Layout::total)
             .collect();
+        sizes.sort_unstable();
+        sizes.dedup();
+        let sizes: Vec<String> = sizes.iter().map(usize::to_string).collect();
         match sizes.as_slice() {
             [] => "?".to_string(),
             [one] => one.clone(),
@@ -184,20 +216,48 @@ pub struct Set {
     pub oid: &'static str,
     /// `ML-DSA-65-PublicKey`: the content of a subjectPublicKey.
     pub public_kind: &'static str,
-    /// `ML-DSA-65-PrivateKey`: the content of a PKCS#8 privateKey.
-    pub private_kind: &'static str,
-    /// The private key is a CHOICE of a seed, an expanded key, or both
-    /// (RFC 9881, RFC 9935), with these names for the byte strings in
-    /// it. `None`: the private key is the byte string itself (RFC 9909).
-    pub choice: Option<Choice>,
     public: FormatId,
-    private: FormatId,
+    pub private: Private,
 }
 
+/// How the private key of a parameter set lies in the privateKey of a
+/// PKCS#8 structure.
 #[derive(Debug)]
-pub struct Choice {
-    pub seed_kind: &'static str,
-    pub expanded_kind: &'static str,
+pub enum Private {
+    /// Not at all: no encoding is defined (HSS/LMS, XMSS).
+    Undefined,
+    /// The privateKey is the key (SLH-DSA, RFC 9909).
+    Bare {
+        kind: &'static str,
+        format: FormatId,
+    },
+    /// The privateKey holds an OCTET STRING that is the key (Ed25519
+    /// and its relatives, RFC 8410).
+    Wrapped {
+        kind: &'static str,
+        key_kind: &'static str,
+        format: FormatId,
+    },
+    /// The privateKey holds a CHOICE of a seed, an expanded key, or
+    /// both (ML-DSA, RFC 9881; ML-KEM, RFC 9935).
+    Choice {
+        kind: &'static str,
+        seed_kind: &'static str,
+        expanded_kind: &'static str,
+        format: FormatId,
+    },
+}
+
+impl Private {
+    /// `ML-DSA-65-PrivateKey`: the content of a PKCS#8 privateKey.
+    pub fn kind(&self) -> Option<&'static str> {
+        match self {
+            Private::Undefined => None,
+            Private::Bare { kind, .. }
+            | Private::Wrapped { kind, .. }
+            | Private::Choice { kind, .. } => Some(kind),
+        }
+    }
 }
 
 struct Tables {
@@ -228,6 +288,7 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
         what: "private key seed",
         spec: "FIPS 204: the seed ξ of ML-DSA.KeyGen_internal",
         sets: params.iter().map(|p| p.0).collect(),
+        lead: &[],
         parts: vec![
             Part::new("seed", 32, "ξ, seed of the whole key pair")
                 .detail("the public and the expanded private key are derived from it"),
@@ -251,6 +312,7 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             what: "public key",
             spec: "FIPS 204: pkEncode",
             sets: vec![name],
+            lead: &[],
             parts: vec![
                 rho(),
                 Part::new("t1", k * 320, "high bits of t = A·s1 + s2").detail(polynomials(10)),
@@ -260,6 +322,7 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             what: "private key",
             spec: "FIPS 204: skEncode",
             sets: vec![name],
+            lead: &[],
             parts: vec![
                 rho(),
                 Part::new("K", 32, "secret seed for signing randomness")
@@ -275,13 +338,13 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             name,
             oid: leak(format!("{NIST}.3.{arc}")),
             public_kind: leak(format!("{name}-PublicKey")),
-            private_kind: leak(format!("{name}-PrivateKey")),
-            choice: Some(Choice {
+            public,
+            private: Private::Choice {
+                kind: leak(format!("{name}-PrivateKey")),
                 seed_kind: leak(format!("{name}-Seed")),
                 expanded_kind: leak(format!("{name}-ExpandedKey")),
-            }),
-            public,
-            private,
+                format: private,
+            },
         });
     }
     [
@@ -289,12 +352,14 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             id: public,
             name: "ML-DSA public key",
             short: "ML-DSA",
+            detected: true,
             layouts: public_layouts,
         },
         Family {
             id: private,
             name: "ML-DSA private key",
             short: "ML-DSA",
+            detected: true,
             layouts: private_layouts,
         },
     ]
@@ -329,6 +394,7 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
         what: "private key seed",
         spec: "FIPS 203: the seeds d and z of ML-KEM.KeyGen_internal",
         sets: params.iter().map(|p| p.0).collect(),
+        lead: &[],
         parts: vec![Part::new("d", 32, "seed of the K-PKE key pair"), z()],
     }];
     for (name, arc, k) in params {
@@ -336,12 +402,14 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
             what: "public key",
             spec: "FIPS 203: the encapsulation key ek",
             sets: vec![name],
+            lead: &[],
             parts: encapsulation(k),
         });
         private_layouts.push(Layout {
             what: "private key",
             spec: "FIPS 203: the decapsulation key dk",
             sets: vec![name],
+            lead: &[],
             parts: vec![
                 Part::new("s", k * 384, "secret vector ŝ")
                     .detail(format!("the K-PKE decryption key, {}", polynomials(k)))
@@ -355,13 +423,13 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
             name,
             oid: leak(format!("{NIST}.4.{arc}")),
             public_kind: leak(format!("{name}-PublicKey")),
-            private_kind: leak(format!("{name}-PrivateKey")),
-            choice: Some(Choice {
+            public,
+            private: Private::Choice {
+                kind: leak(format!("{name}-PrivateKey")),
                 seed_kind: leak(format!("{name}-Seed")),
                 expanded_kind: leak(format!("{name}-ExpandedKey")),
-            }),
-            public,
-            private,
+                format: private,
+            },
         });
     }
     [
@@ -369,12 +437,14 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
             id: public,
             name: "ML-KEM public key",
             short: "ML-KEM",
+            detected: true,
             layouts: public_layouts,
         },
         Family {
             id: private,
             name: "ML-KEM private key",
             short: "ML-KEM",
+            detected: true,
             layouts: private_layouts,
         },
     ]
@@ -404,10 +474,11 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
                     name,
                     oid: leak(format!("{NIST}.3.{}", 20 + h * 6 + i * 2 + v)),
                     public_kind: leak(format!("{name}-PublicKey")),
-                    private_kind: leak(format!("{name}-PrivateKey")),
-                    choice: None,
                     public,
-                    private,
+                    private: Private::Bare {
+                        kind: leak(format!("{name}-PrivateKey")),
+                        format: private,
+                    },
                 });
             }
         }
@@ -415,6 +486,7 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             what: "public key",
             spec: "FIPS 205: PK.seed ‖ PK.root",
             sets: names.clone(),
+            lead: &[],
             parts: pk(n),
         });
         let mut parts = vec![
@@ -427,6 +499,7 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             what: "private key",
             spec: "FIPS 205: SK.seed ‖ SK.prf ‖ PK.seed ‖ PK.root",
             sets: names,
+            lead: &[],
             parts,
         });
     }
@@ -435,13 +508,326 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             id: public,
             name: "SLH-DSA public key",
             short: "SLH-DSA",
+            detected: false,
             layouts: public_layouts,
         },
         Family {
             id: private,
             name: "SLH-DSA private key",
             short: "SLH-DSA",
+            detected: false,
             layouts: private_layouts,
+        },
+    ]
+}
+
+/// The format of elliptic curve points.
+const EC: FormatId = FormatId("ec-point");
+
+/// Name, object identifier and the size of a coordinate in bytes.
+const CURVES: [(&str, &str, usize); 9] = [
+    ("P-192", "1.2.840.10045.3.1.1", 24),
+    ("P-224", "1.3.132.0.33", 28),
+    ("P-256", "1.2.840.10045.3.1.7", 32),
+    ("secp256k1", "1.3.132.0.10", 32),
+    ("brainpoolP256r1", "1.3.36.3.3.2.8.1.1.7", 32),
+    ("P-384", "1.3.132.0.34", 48),
+    ("brainpoolP384r1", "1.3.36.3.3.2.8.1.1.11", 48),
+    ("brainpoolP512r1", "1.3.36.3.3.2.8.1.1.13", 64),
+    ("P-521", "1.3.132.0.35", 66),
+];
+
+/// A point of a curve over a prime field as SEC 1 writes it: a byte
+/// that says how, then one or both coordinates.
+fn ec_point() -> Family {
+    fn form(bytes: &[u8]) -> String {
+        match bytes {
+            [2] => "compressed, Y is even",
+            [3] => "compressed, Y is odd",
+            [4] => "uncompressed",
+            [6] => "hybrid, Y is even",
+            [7] => "hybrid, Y is odd",
+            _ => "not a form of point",
+        }
+        .to_string()
+    }
+    let mut sizes: Vec<usize> = CURVES.iter().map(|c| c.2).collect();
+    sizes.dedup();
+    let mut layouts = Vec::new();
+    for n in sizes {
+        let sets: Vec<&'static str> = CURVES.iter().filter(|c| c.2 == n).map(|c| c.0).collect();
+        let lead = || {
+            Part::new("form", 1, "how the point is written")
+                .detail("04 both coordinates, 02 or 03 X and the parity of Y, 06 or 07 both and the parity")
+                .means(form)
+        };
+        let x = || Part::new("X", n, "X coordinate").detail("big-endian, as long as the field");
+        let y = || Part::new("Y", n, "Y coordinate").detail("big-endian, as long as the field");
+        let spec = "SEC 1, 2.3.3: Elliptic-Curve-Point-to-Octet-String";
+        layouts.push(Layout {
+            what: "public point",
+            spec,
+            sets: sets.clone(),
+            lead: &[4],
+            parts: vec![lead(), x(), y()],
+        });
+        layouts.push(Layout {
+            what: "public point, compressed",
+            spec,
+            sets: sets.clone(),
+            lead: &[2, 3],
+            parts: vec![lead(), x()],
+        });
+        layouts.push(Layout {
+            what: "public point, hybrid",
+            spec,
+            sets,
+            lead: &[6, 7],
+            parts: vec![lead(), x(), y()],
+        });
+    }
+    Family {
+        id: EC,
+        name: "EC public point",
+        short: "EC",
+        detected: false,
+        layouts,
+    }
+}
+
+/// Ed25519, Ed448, X25519 and X448 (RFC 8032, RFC 7748; in ASN.1 by
+/// RFC 8410). Each key is one value, so there is one part: what is
+/// gained is its name and how to read it.
+fn edwards(sets: &mut Vec<Set>) -> [Family; 4] {
+    let ids = [
+        FormatId("eddsa-pub"),
+        FormatId("eddsa-priv"),
+        FormatId("xdh-pub"),
+        FormatId("xdh-priv"),
+    ];
+    // Name, arc under 1.3.101, size, signature (not key agreement).
+    let params = [
+        ("X25519", 110, 32usize, false),
+        ("X448", 111, 56, false),
+        ("Ed25519", 112, 32, true),
+        ("Ed448", 113, 57, true),
+    ];
+    let mut layouts: [Vec<Layout>; 4] = Default::default();
+    for (name, arc, len, signs) in params {
+        let (public, private) = if signs { (0, 1) } else { (2, 3) };
+        let (public_part, private_part) = if signs {
+            (
+                Part::new("A", len, "public point, compressed").detail(
+                    "the Y coordinate, little-endian, with the sign of X in the top bit of the last byte",
+                ),
+                Part::new("seed", len, "private key seed")
+                    .detail("hashed to give the secret scalar and the prefix for nonces"),
+            )
+        } else {
+            (
+                Part::new("u", len, "public u coordinate").detail("little-endian"),
+                Part::new("k", len, "secret scalar")
+                    .detail("little-endian; some of its bits are fixed when it is used"),
+            )
+        };
+        let spec = if signs { "RFC 8032" } else { "RFC 7748" };
+        layouts[public].push(Layout {
+            what: "public key",
+            spec,
+            sets: vec![name],
+            lead: &[],
+            parts: vec![public_part],
+        });
+        layouts[private].push(Layout {
+            what: "private key",
+            spec,
+            sets: vec![name],
+            lead: &[],
+            parts: vec![private_part],
+        });
+        sets.push(Set {
+            name,
+            oid: leak(format!("1.3.101.{arc}")),
+            public_kind: leak(format!("{name}-PublicKey")),
+            public: ids[public],
+            private: Private::Wrapped {
+                kind: leak(format!("{name}-PrivateKey")),
+                key_kind: leak(format!("{name}-Key")),
+                format: ids[private],
+            },
+        });
+    }
+    let names = [
+        ("EdDSA public key", "EdDSA"),
+        ("EdDSA private key", "EdDSA"),
+        ("X25519 or X448 public key", "XDH"),
+        ("X25519 or X448 private key", "XDH"),
+    ];
+    let mut layouts = layouts.into_iter();
+    std::array::from_fn(|i| Family {
+        id: ids[i],
+        name: names[i].0,
+        short: names[i].1,
+        detected: false,
+        layouts: layouts.next().unwrap_or_default(),
+    })
+}
+
+/// A number of four bytes, most significant first.
+fn be32(bytes: &[u8]) -> Option<usize> {
+    let bytes: [u8; 4] = bytes.try_into().ok()?;
+    Some(u32::from_be_bytes(bytes) as usize)
+}
+
+/// The name of the `number`th entry of a registry whose names are made
+/// of groups of `variants.len()`: `number` counts from `first`.
+fn registered(
+    bytes: &[u8],
+    first: usize,
+    groups: usize,
+    variants: usize,
+    name: impl Fn(usize, usize) -> String,
+) -> String {
+    match be32(bytes).and_then(|number| number.checked_sub(first)) {
+        Some(index) if index < groups * variants => name(index / variants, index % variants),
+        _ => "not an assigned type".to_string(),
+    }
+}
+
+/// The hash functions and output sizes of the XMSS registries, in the
+/// order RFC 8391 and SP 800-208 registered them.
+const XMSS_GROUPS: [(&str, usize); 7] = [
+    ("SHA2", 256),
+    ("SHA2", 512),
+    ("SHAKE", 256),
+    ("SHAKE", 512),
+    ("SHA2", 192),
+    ("SHAKE256", 256),
+    ("SHAKE256", 192),
+];
+
+fn lms_type(bytes: &[u8]) -> String {
+    const GROUPS: [&str; 4] = ["SHA256_M32", "SHA256_M24", "SHAKE_M32", "SHAKE_M24"];
+    registered(bytes, 5, 4, 5, |group, h| {
+        format!("LMS_{}_H{}", GROUPS[group], [5, 10, 15, 20, 25][h])
+    })
+}
+
+fn lmots_type(bytes: &[u8]) -> String {
+    const GROUPS: [&str; 4] = ["SHA256_N32", "SHA256_N24", "SHAKE_N32", "SHAKE_N24"];
+    registered(bytes, 1, 4, 4, |group, w| {
+        format!("LMOTS_{}_W{}", GROUPS[group], [1, 2, 4, 8][w])
+    })
+}
+
+fn xmss_type(bytes: &[u8]) -> String {
+    registered(bytes, 1, 7, 3, |group, h| {
+        let (hash, n) = XMSS_GROUPS[group];
+        format!("XMSS-{hash}_{}_{n}", [10, 16, 20][h])
+    })
+}
+
+fn xmssmt_type(bytes: &[u8]) -> String {
+    const TREES: [&str; 8] = [
+        "20/2", "20/4", "40/2", "40/4", "40/8", "60/3", "60/6", "60/12",
+    ];
+    registered(bytes, 1, 7, 8, |group, trees| {
+        let (hash, n) = XMSS_GROUPS[group];
+        format!("XMSSMT-{hash}_{}_{n}", TREES[trees])
+    })
+}
+
+fn levels(bytes: &[u8]) -> String {
+    match be32(bytes) {
+        Some(1) => "1 level of trees".to_string(),
+        Some(n) => format!("{n} levels of trees"),
+        None => String::new(),
+    }
+}
+
+/// The public keys of the stateful hash-based signatures: HSS/LMS
+/// (RFC 8554) and XMSS and XMSS^MT (RFC 8391), in certificates by
+/// RFC 9802. Their private keys have no encoding to exchange them in.
+fn hash_based(sets: &mut Vec<Set>) -> [Family; 3] {
+    let hss = FormatId("hss-pub");
+    let xmss = FormatId("xmss-pub");
+    let xmssmt = FormatId("xmssmt-pub");
+    let mut public_only = |name: &'static str, oid: &'static str, format| {
+        sets.push(Set {
+            name,
+            oid,
+            public_kind: leak(format!("{name}-PublicKey")),
+            public: format,
+            private: Private::Undefined,
+        });
+    };
+    public_only("HSS/LMS", "1.2.840.113549.1.9.16.3.17", hss);
+    public_only("XMSS", "1.3.6.1.5.5.7.6.34", xmss);
+    public_only("XMSS^MT", "1.3.6.1.5.5.7.6.35", xmssmt);
+
+    // The hash output is 32 bytes, or 24 in the 192-bit parameter sets.
+    let hss_layouts = [32usize, 24]
+        .into_iter()
+        .map(|m| Layout {
+            what: "public key",
+            spec: "RFC 8554, 6.1: L, then the LMS public key of the top tree",
+            sets: vec!["HSS/LMS"],
+            lead: &[],
+            parts: vec![
+                Part::new("L", 4, "number of levels of trees").means(levels),
+                Part::new("lms", 4, "LMS type: hash and tree height")
+                    .detail("of the top tree")
+                    .means(lms_type),
+                Part::new("lmots", 4, "LM-OTS type: hash and Winternitz width")
+                    .detail("of the one-time signatures under the top tree")
+                    .means(lmots_type),
+                Part::new("I", 16, "identifier of the key pair")
+                    .detail("sets its hashes apart from those of other key pairs"),
+                Part::new("T[1]", m, "root of the top Merkle tree"),
+            ],
+        })
+        .collect();
+    let xmss_layouts = |name: &'static str, meaning: fn(&[u8]) -> String| -> Vec<Layout> {
+        [32usize, 64, 24]
+            .into_iter()
+            .map(|n| Layout {
+                what: "public key",
+                spec: "RFC 8391, 4.1.7 and 4.2.3: OID, root, SEED",
+                sets: vec![name],
+                lead: &[],
+                parts: vec![
+                    Part::new("OID", 4, "parameter set")
+                        .detail("a number from the registry, not an ASN.1 object identifier")
+                        .means(meaning),
+                    Part::new("root", n, "root of the Merkle tree")
+                        .detail("of the top tree, where there are several"),
+                    Part::new("SEED", n, "public seed")
+                        .detail("sets the hashes of this key pair apart from those of others"),
+                ],
+            })
+            .collect()
+    };
+    [
+        Family {
+            id: hss,
+            name: "HSS/LMS public key",
+            short: "HSS/LMS",
+            detected: false,
+            layouts: hss_layouts,
+        },
+        Family {
+            id: xmss,
+            name: "XMSS public key",
+            short: "XMSS",
+            detected: false,
+            layouts: xmss_layouts("XMSS", xmss_type),
+        },
+        Family {
+            id: xmssmt,
+            name: "XMSS^MT public key",
+            short: "XMSS^MT",
+            detected: false,
+            layouts: xmss_layouts("XMSS^MT", xmssmt_type),
         },
     ]
 }
@@ -452,6 +838,9 @@ static TABLES: LazyLock<Tables> = LazyLock::new(|| {
     families.extend(ml_dsa(&mut sets));
     families.extend(ml_kem(&mut sets));
     families.extend(slh_dsa(&mut sets));
+    families.push(ec_point());
+    families.extend(edwards(&mut sets));
+    families.extend(hash_based(&mut sets));
     Tables { families, sets }
 });
 
@@ -471,31 +860,58 @@ pub fn public_kind(oid: &str) -> Option<&'static str> {
 
 /// What the privateKey of a PKCS#8 structure holds, by the algorithm.
 pub fn private_kind(oid: &str) -> Option<&'static str> {
-    set_of(oid).map(|set| set.private_kind)
+    set_of(oid).and_then(|set| set.private.kind())
+}
+
+/// The kind of an elliptic curve point: the public key of a
+/// SubjectPublicKeyInfo for id-ecPublicKey, and of a SEC 1 private key.
+pub const EC_POINT: &str = "ECPoint";
+
+/// The name of a curve whose points are understood.
+pub fn curve(oid: &str) -> Option<&'static str> {
+    CURVES
+        .iter()
+        .find(|(_, curve, _)| *curve == oid)
+        .map(|(name, ..)| *name)
 }
 
 /// Where a kind named in an ASN.1 schema is a key of this module: the
-/// format to read `len` bytes of it with, and its parameter set.
+/// format to read `len` bytes of it with, and its parameter set where
+/// the kind says which.
 ///
 /// A private key that should be a CHOICE is also taken as the bare seed
 /// or expanded key when it has exactly that length: the form in use
 /// before the CHOICE was settled, which no encoding of the CHOICE can
 /// be mistaken for.
-pub fn site(kind: &str, len: usize) -> Option<(FormatId, &'static str)> {
+pub fn site(kind: &str, len: usize) -> Option<(FormatId, Option<&'static str>)> {
+    if kind == EC_POINT {
+        return Some((EC, None));
+    }
     sets().iter().find_map(|set| {
-        let private = || Some((set.private, set.name));
+        let found = |format: &FormatId| Some((*format, Some(set.name)));
         if kind == set.public_kind {
-            return Some((set.public, set.name));
+            return found(&set.public);
         }
-        match &set.choice {
-            None if kind == set.private_kind => private(),
-            Some(choice) if kind == choice.seed_kind || kind == choice.expanded_kind => private(),
-            Some(_) if kind == set.private_kind => {
-                let family = TABLES.families.iter().find(|f| f.id == set.private)?;
-                family
-                    .layout(len)
-                    .filter(|l| l.sets.contains(&set.name))
-                    .and_then(|_| private())
+        match &set.private {
+            Private::Bare { kind: bare, format } if kind == *bare => found(format),
+            Private::Wrapped {
+                key_kind, format, ..
+            } if kind == *key_kind => found(format),
+            Private::Choice {
+                kind: choice,
+                seed_kind,
+                expanded_kind,
+                format,
+            } => {
+                if kind == *seed_kind || kind == *expanded_kind {
+                    return found(format);
+                }
+                let family = TABLES.families.iter().find(|f| f.id == *format)?;
+                let bare = family
+                    .layouts
+                    .iter()
+                    .any(|l| l.total() == len && l.sets.contains(&set.name));
+                (kind == *choice && bare).then(|| found(format)).flatten()
             }
             _ => None,
         }
@@ -535,7 +951,7 @@ impl Key {
             return None;
         };
         let node = doc.node(*root);
-        let layout = self.0.layout(node.span.content_len)?;
+        let layout = self.0.layout(doc.content(*root))?;
         (node.value == Value::Container && fits(doc, *root, &layout.parts)).then_some(layout)
     }
 
@@ -642,10 +1058,14 @@ impl Format for Key {
 
     /// Offered for bytes that have the size of one of the keys.
     fn offered_for(&self, bytes: &[u8]) -> bool {
-        self.0.layout(bytes.len()).is_some()
+        self.0.layout(bytes).is_some()
     }
 
     fn exacting(&self) -> bool {
+        true
+    }
+
+    fn rigid(&self) -> bool {
         true
     }
 
@@ -654,10 +1074,9 @@ impl Format for Key {
     /// number packed into it is in range. Short keys are left alone: too
     /// much else has their sizes.
     fn detect(&self, bytes: &[u8]) -> Confidence {
-        match self.0.layout(bytes.len()) {
-            Some(layout) if bytes.len() > AMBIGUOUS && even(bytes) && layout.plausible(bytes) => {
-                Confidence::Medium
-            }
+        let long = self.0.detected && bytes.len() > AMBIGUOUS;
+        match self.0.layout(bytes) {
+            Some(layout) if long && even(bytes) && layout.plausible(bytes) => Confidence::Medium,
             _ => Confidence::None,
         }
     }
@@ -669,7 +1088,7 @@ impl Format for Key {
         if !bytes.is_empty() {
             let root = leaf(&mut doc, None, 0, bytes.len());
             doc.nodes[root].value = Value::Container;
-            match self.0.layout(bytes.len()) {
+            match self.0.layout(bytes) {
                 Some(layout) => build(&mut doc, root, &layout.parts, 0),
                 None => {
                     leaf(&mut doc, Some(root), 0, bytes.len());
@@ -829,12 +1248,16 @@ impl Format for Key {
             warn(
                 *root,
                 LAYOUT_RULE,
-                match family.layout(len) {
-                    Some(_) => format!(
+                match (family.layout(doc.content(*root)), doc.content(*root)) {
+                    (Some(_), _) => format!(
                         "the parts no longer have the sizes of those of {}",
                         article(family.name)
                     ),
-                    None => format!(
+                    (None, [first, ..]) if family.has_size(len) => format!(
+                        "starts with {first:02X}, which is not how {} of {len} bytes starts",
+                        article(family.name)
+                    ),
+                    (None, _) => format!(
                         "{len} bytes is not the size of {}: that is {}",
                         article(family.name),
                         family.sizes(None)
@@ -886,7 +1309,9 @@ impl Format for Key {
         let mut stack: Vec<(NodeId, &[Part])> = vec![(doc.roots[0], &layout.parts)];
         while let Some((id, parts)) = stack.pop() {
             for (part, &child) in parts.iter().zip(&doc.node(id).children) {
-                labels.push((child, Label::described(part.name, part.description())));
+                let mut label = Label::described(part.name, part.description());
+                label.meaning = part.meaning.map(|meaning| meaning(doc.content(child)));
+                labels.push((child, label));
                 stack.push((child, &part.parts));
             }
         }
@@ -896,7 +1321,9 @@ impl Format for Key {
 
 /// `an ML-DSA public key`, `a SLH-DSA public key`.
 fn article(name: &str) -> String {
-    let an = name.starts_with("ML") || name.starts_with("SLH");
+    let an = ["ML", "SLH", "EC", "Ed", "X", "HSS"]
+        .iter()
+        .any(|start| name.starts_with(start));
     format!("{} {name}", if an { "an" } else { "a" })
 }
 
@@ -921,12 +1348,12 @@ mod tests {
         assert_eq!(sizes("slhdsa-priv"), [64, 96, 128]);
     }
 
-    /// Keys long enough to be told by their length have a length of
-    /// their own.
+    /// Keys that are told by their length have a length of their own.
     #[test]
     fn long_keys_are_unambiguous() {
         let mut seen = std::collections::HashSet::new();
-        for layout in TABLES.families.iter().flat_map(|f| &f.layouts) {
+        let detected = TABLES.families.iter().filter(|f| f.detected);
+        for layout in detected.flat_map(|f| &f.layouts) {
             let total = layout.total();
             assert!(total <= AMBIGUOUS || seen.insert(total), "{total} twice");
         }
@@ -944,7 +1371,7 @@ mod tests {
         assert_eq!(oid("SLH-DSA-SHAKE-128s"), "2.16.840.1.101.3.4.3.26");
         assert_eq!(oid("SLH-DSA-SHAKE-192f"), "2.16.840.1.101.3.4.3.29");
         assert_eq!(oid("SLH-DSA-SHAKE-256f"), "2.16.840.1.101.3.4.3.31");
-        assert_eq!(sets().len(), 18);
+        assert_eq!(sets().len(), 25);
     }
 
     #[test]
@@ -981,7 +1408,9 @@ mod tests {
 
     #[test]
     fn sites() {
-        let id = |site: Option<(FormatId, &'static str)>| site.map(|(format, set)| (format.0, set));
+        let id = |site: Option<(FormatId, Option<&'static str>)>| {
+            site.map(|(format, set)| (format.0, set.unwrap_or("")))
+        };
         assert_eq!(
             id(site("ML-DSA-65-PublicKey", 1952)),
             Some(("mldsa-pub", "ML-DSA-65"))
