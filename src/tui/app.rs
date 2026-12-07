@@ -501,8 +501,13 @@ pub struct Picker {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Help,
-    /// The About box: name and version.
+    /// The key list. `scroll` is the first line shown; `max_scroll` is how
+    /// far it can go, set when it is drawn (0 when everything fits).
+    Help {
+        scroll: u16,
+        max_scroll: u16,
+    },
+    /// The About box: logo, name and version.
     About,
     /// Typing a search; the selection before it started is restored on
     /// `Esc`.
@@ -623,8 +628,32 @@ impl App {
         self.message = None;
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => self.normal_key(key),
-            // Any key closes help or About; quitting still works from there.
-            Mode::Help | Mode::About => {
+            // Any key closes help, except the scroll keys when the list is
+            // taller than the screen; quitting still works from there.
+            Mode::Help { scroll, max_scroll } => {
+                let scroll = match key.code {
+                    _ if max_scroll == 0 => None,
+                    KeyCode::Up | KeyCode::Char('k') => Some(scroll.saturating_sub(1)),
+                    KeyCode::Down | KeyCode::Char('j') => Some(scroll.saturating_add(1)),
+                    KeyCode::PageUp => Some(scroll.saturating_sub(10)),
+                    KeyCode::PageDown | KeyCode::Char(' ') => Some(scroll.saturating_add(10)),
+                    KeyCode::Home => Some(0),
+                    KeyCode::End => Some(max_scroll),
+                    _ => None,
+                };
+                match scroll {
+                    Some(scroll) => {
+                        self.mode = Mode::Help {
+                            scroll: scroll.min(max_scroll),
+                            max_scroll,
+                        }
+                    }
+                    None if key.code == KeyCode::Char('q') => self.quit = true,
+                    None => {}
+                }
+            }
+            // Any key closes About; quitting still works from there.
+            Mode::About => {
                 if key.code == KeyCode::Char('q') {
                     self.quit = true;
                 }
@@ -651,7 +680,12 @@ impl App {
             KeyCode::Char('w') if ctrl => self.ask_close(),
             KeyCode::Char(_) if ctrl => {}
             KeyCode::Char('q') if !alt => self.ask_quit(),
-            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('?') => {
+                self.mode = Mode::Help {
+                    scroll: 0,
+                    max_scroll: 0,
+                }
+            }
             KeyCode::Char('A') => self.mode = Mode::About,
             KeyCode::Left if alt && count > 0 => {
                 self.switch_file((self.active + count - 1) % count)
