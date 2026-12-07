@@ -7,6 +7,7 @@
 //! `tui`.
 
 pub mod core;
+pub mod dump;
 pub mod edit;
 pub mod format;
 pub mod interpret;

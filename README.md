@@ -180,11 +180,35 @@ selected.
 | `Alt+↑` `Alt+↓`, or `K` `J` | Move the node among its siblings |
 | `y` / `Y` | Copy the node / copy as hex, PEM, ... |
 | `p` / `P` | Paste after / inside |
-| `l` / `w` | Load the node's content from a file / write the node to a file |
+| `l` / `w` | Load the node's content from a file / write the node to a file: its bytes, or a text dump of it and everything under it |
 | `x` | Decode the content as... (nested decoding), or remove that decoding |
 | `c` | Canonicalise the node and everything under it (DER, deterministic CBOR) |
 | `C` | Switch between writing new and changed nodes in canonical form or in the style of the file |
 | `u` / `Ctrl+R` | Undo / redo |
+
+### Exporting a node as text
+
+`w` on a node, a file name, then **A text dump of the node and what is under it** writes the subtree
+as a table: where each node starts, the length of its content, the bytes its length is written in,
+and its name, type and value. Long values are wrapped under their node.
+
+```
+Offset|Length|LenByte|
+======+======+=======+==========================================================================================
+   125|    89|      1|   subjectPublicKeyInfo SEQUENCE :
+   127|    19|      1|      algorithm SEQUENCE : (id-ecPublicKey)
+   129|     7|      1|         algorithm OBJECT IDENTIFIER : 'id-ecPublicKey (1.2.840.10045.2.1)'
+   138|     8|      1|         parameters OBJECT IDENTIFIER : 'prime256v1 (1.2.840.10045.3.1.7)'
+   148|    66|      1|      subjectPublicKey BIT STRING :
+      |      |       |         Unused bits: 0 : 041b7e4f4e497defca7af60af5c26ee6bd2522b967eb7b5
+      |      |       |         aac7bae6f4755cfbcbd1bde5a908e40a53d1fef6ed741d748aed04516111daaa
+      |      |       |         ce85057c0da1c9b6f75
+```
+
+Offsets count from the start of the file, also inside content that is decoded in place (an
+extension value, the parts of a key). What is carried as Base64 or hex text has offsets of its own,
+and a line in the table says where they start. Content that is only a guess (`→ BER?`) is included
+when it is open in the tree.
 
 ### Checking
 

@@ -1391,6 +1391,17 @@ impl App {
                 PickAction::Write(path.clone(), bytes),
             ));
         }
+        // Guessed content is in the text when it is open in the tree.
+        let text = crate::dump::dump(&self.registry, &view.doc, &node, &|host| {
+            view.is_expanded(host)
+        });
+        items.push(PickItem::new(
+            format!(
+                "A text dump of the node and what is under it ({})",
+                plural(text.lines().count().saturating_sub(2), "line")
+            ),
+            PickAction::Write(path.clone(), text.into_bytes()),
+        ));
         self.mode = Mode::Picker(Picker {
             title: format!("Write to {}", path.display()),
             items,

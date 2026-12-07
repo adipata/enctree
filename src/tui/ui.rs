@@ -619,7 +619,7 @@ const HELP: &[(&str, &str)] = &[
     ("Alt+↑ Alt+↓ or K J", "Move the node among its siblings"),
     ("y / Y", "Copy the node / copy as hex, PEM, ..."),
     ("p / P", "Paste after / inside"),
-    ("l / w", "Load from a file / write node to a file"),
+    ("l / w", "Load from a file / write node: bytes or text dump"),
     ("u / Ctrl+R", "Undo / redo"),
     ("/", "Search names, types, values, OID names, hex bytes"),
     ("n / N", "Next / previous search hit"),

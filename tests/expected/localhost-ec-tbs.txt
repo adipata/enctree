@@ -1,0 +1,37 @@
+Offset|Length|LenByte|
+======+======+=======+==========================================================================================
+     4|   235|      2|   tbsCertificate SEQUENCE :
+     7|     3|      1|      version [0] :
+     9|     1|      1|         version INTEGER : '02' (v3)
+    12|    20|      1|      serialNumber INTEGER : '6f0c65885af08c5d28899ce41aaf01a22cb570ac'
+    34|    13|      1|      signature SEQUENCE : (sha256WithRSAEncryption)
+    36|     9|      1|         algorithm OBJECT IDENTIFIER : 'sha256WithRSAEncryption (1.2.840.113549.1.1.11)'
+    47|     0|      1|         parameters NULL :
+    49|    20|      1|      issuer SEQUENCE : (CN=localhost)
+    51|    18|      1|         RelativeDistinguishedName SET :
+    53|    16|      1|            AttributeTypeAndValue SEQUENCE : (CN=localhost)
+    55|     3|      1|               type OBJECT IDENTIFIER : 'commonName (2.5.4.3)'
+    60|     9|      1|               value UTF8String : 'localhost'
+    71|    30|      1|      validity SEQUENCE :
+    73|    13|      1|         notBefore UTCTime : '2026-11-30 13:46:58 UTC'
+    88|    13|      1|         notAfter UTCTime : '2026-12-10 13:46:58 UTC'
+   103|    20|      1|      subject SEQUENCE : (CN=localhost)
+   105|    18|      1|         RelativeDistinguishedName SET :
+   107|    16|      1|            AttributeTypeAndValue SEQUENCE : (CN=localhost)
+   109|     3|      1|               type OBJECT IDENTIFIER : 'commonName (2.5.4.3)'
+   114|     9|      1|               value UTF8String : 'localhost'
+   125|    89|      1|      subjectPublicKeyInfo SEQUENCE :
+   127|    19|      1|         algorithm SEQUENCE : (id-ecPublicKey)
+   129|     7|      1|            algorithm OBJECT IDENTIFIER : 'id-ecPublicKey (1.2.840.10045.2.1)'
+   138|     8|      1|            parameters OBJECT IDENTIFIER : 'prime256v1 (1.2.840.10045.3.1.7)'
+   148|    66|      1|         subjectPublicKey BIT STRING :
+      |      |       |            Unused bits: 0 : 041b7e4f4e497defca7af60af5c26ee6bd2522b967eb7b5
+      |      |       |            aac7bae6f4755cfbcbd1bde5a908e40a53d1fef6ed741d748aed04516111daaa
+      |      |       |            ce85057c0da1c9b6f75
+   216|    24|      1|      extensions [3] :
+   218|    22|      1|         extensions SEQUENCE :
+   220|    20|      1|            Extension SEQUENCE : (subjectAltName)
+   222|     3|      1|               extnID OBJECT IDENTIFIER : 'subjectAltName (2.5.29.17)'
+   227|    13|      1|               extnValue OCTET STRING :
+   229|    11|      1|                  GeneralNames SEQUENCE :
+   231|     9|      1|                     dNSName [2] : 'localhost'
