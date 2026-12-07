@@ -130,8 +130,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         );
     }
 
-    match &app.mode {
-        Mode::Help => draw_help(frame),
+    match &mut app.mode {
+        Mode::Help { scroll, max_scroll } => draw_help(frame, scroll, max_scroll),
         Mode::Picker(picker) => draw_picker(frame, picker),
         Mode::Input(input) => draw_input(frame, input),
         _ => {}
@@ -629,8 +629,10 @@ const HELP: &[(&str, &str)] = &[
     ("?", "This help"),
     ("q", "Quit"),
     ("", ""),
-    ("In the hex pane", "arrows move the byte cursor and select"),
-    ("", "the deepest node covering that byte"),
+    (
+        "In the hex pane",
+        "arrows move the byte cursor and select the deepest node covering that byte",
+    ),
 ];
 
 /// A rectangle of at most the given size in the middle of the screen.
@@ -737,28 +739,130 @@ fn draw_input(frame: &mut Frame, input: &Input) {
     );
 }
 
-fn draw_help(frame: &mut Frame) {
+/// Splits `text` into lines of at most `width` characters, at spaces where
+/// it can and inside a word only where the word alone is wider.
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        let used = line.chars().count();
+        if used > 0 && used + 1 + word.len() <= width {
+            line.push(' ');
+            line.extend(&word);
+            continue;
+        }
+        if used > 0 {
+            lines.push(std::mem::take(&mut line));
+        }
+        while word.len() > width {
+            lines.push(word.drain(..width).collect());
+        }
+        line = word.into_iter().collect();
+    }
+    if !line.is_empty() || lines.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
+/// The key list: as wide as the screen allows, with descriptions that do
+/// not fit wrapped onto more lines under their own column, and scrolled
+/// when it is still taller than the screen.
+fn draw_help(frame: &mut Frame, scroll: &mut u16, max_scroll: &mut u16) {
     let area = frame.area();
-    let cell = |(keys, action): &(&str, &str)| {
+    let key_width = HELP
+        .iter()
+        .map(|(k, _)| k.chars().count())
+        .max()
+        .unwrap_or(0);
+    // Descriptions longer than this wrap even where the screen is wider, so
+    // that one long note does not make the whole box wide.
+    let action_width = HELP
+        .iter()
+        .map(|(_, a)| a.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(52);
+    // " keys  action " in each column.
+    let cell_width = key_width + action_width + 4;
+    // Leave a margin round the box where the screen has room for one.
+    let max_width = usize::from(area.width.saturating_sub(4).max(area.width.min(40)));
+    let max_height = usize::from(area.height.saturating_sub(2).max(area.height.min(10)));
+    let max_inner = max_width.saturating_sub(2);
+
+    let cell = |keys: &str, action: &str, width: usize| {
         vec![
-            Span::styled(format!(" {keys:<23}"), TYPE_STYLE),
-            Span::raw(format!("{action:<42}")),
+            Span::styled(format!(" {keys:<key_width$}  "), TYPE_STYLE),
+            Span::raw(format!("{action:<width$} ")),
         ]
     };
-    // Two columns where one would not fit and the screen is wide enough.
-    let fits = HELP.len() + 2 <= usize::from(area.height);
-    let columns = if fits || area.width < 134 { 1 } else { 2 };
-    let rows = HELP.len().div_ceil(columns);
-    let lines: Vec<Line> = (0..rows)
-        .map(|row| {
-            let cells = (0..columns).filter_map(|column| HELP.get(row + column * rows));
-            Line::from(cells.flat_map(cell).collect::<Vec<_>>())
-        })
-        .collect();
-    let popup = centered(area, 66 * columns as u16 + 2, rows as u16 + 2);
+    // The lines of one column: each description wrapped to what is left
+    // beside the keys, its keys on its first line only.
+    let column = |entries: &[(&str, &str)], inner: usize| -> Vec<Vec<Span<'static>>> {
+        let wrap_width = inner.saturating_sub(key_width + 4).max(10);
+        entries
+            .iter()
+            .flat_map(|(keys, action)| {
+                wrap_words(action, wrap_width)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, part)| cell(if i == 0 { keys } else { "" }, &part, wrap_width))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    // Two columns side by side where one would be taller than the screen
+    // and two fit across it with room for the descriptions.
+    let half = max_inner.saturating_sub(1) / 2;
+    let two = HELP.len() + 2 > max_height && half >= key_width + 4 + 40;
+    let (lines, inner_width): (Vec<Line>, usize) = if two {
+        let inner = cell_width.min(half);
+        let (left, right) = HELP.split_at(HELP.len().div_ceil(2));
+        let left = column(left, inner);
+        let right = column(right, inner);
+        let lines = (0..left.len().max(right.len()))
+            .map(|row| {
+                let mut spans = left
+                    .get(row)
+                    .cloned()
+                    .unwrap_or_else(|| vec![Span::raw(" ".repeat(inner))]);
+                spans.push(Span::styled("│", DIM));
+                spans.extend(right.get(row).cloned().unwrap_or_default());
+                Line::from(spans)
+            })
+            .collect();
+        (lines, 2 * inner + 1)
+    } else {
+        let inner = cell_width.min(max_inner);
+        let lines = column(HELP, inner).into_iter().map(Line::from).collect();
+        (lines, inner)
+    };
+
+    let height = (lines.len() + 2).min(max_height);
+    let visible = height.saturating_sub(2);
+    *max_scroll = lines
+        .len()
+        .saturating_sub(visible)
+        .min(usize::from(u16::MAX)) as u16;
+    *scroll = (*scroll).min(*max_scroll);
+    let mut block = Block::bordered().title(" Keys ");
+    if *max_scroll > 0 {
+        let shown = (usize::from(*scroll) + visible).min(lines.len());
+        block = block.title_bottom(Line::styled(
+            format!(" {shown}/{}  ↑ ↓ PgUp PgDn scroll  Esc close ", lines.len()),
+            DIM,
+        ));
+    }
+    let popup = centered(
+        area,
+        (inner_width + 2).min(usize::from(u16::MAX)) as u16,
+        height.min(usize::from(u16::MAX)) as u16,
+    );
     frame.render_widget(Clear, popup);
     frame.render_widget(
-        Paragraph::new(lines).block(Block::bordered().title(" Keys ")),
+        Paragraph::new(lines).block(block).scroll((*scroll, 0)),
         popup,
     );
 }

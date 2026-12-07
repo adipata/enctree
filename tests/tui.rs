@@ -839,3 +839,87 @@ fn tree_and_hex_fill_a_screen_that_grows() {
     assert_eq!(view.hex_scroll, 0);
     assert!(screen.text().contains("00000000 30 46 02 21"));
 }
+
+/// The text inside the help box, one string per row, without its borders.
+fn help_rows(screen: &Screen) -> Vec<String> {
+    let lines = screen.lines();
+    let top = lines.iter().position(|l| l.contains("┌ Keys ")).unwrap();
+    let left = lines[top].find("┌ Keys ").unwrap();
+    let left = lines[top][..left].chars().count();
+    let width = lines[top]
+        .chars()
+        .skip(left)
+        .take_while(|&c| c != '┐')
+        .count()
+        + 1;
+    lines[top + 1..]
+        .iter()
+        .take_while(|l| l.chars().nth(left) != Some('└'))
+        .map(|l| l.chars().skip(left + 1).take(width - 2).collect())
+        .collect()
+}
+
+#[test]
+fn help_wraps_long_descriptions_and_scrolls() {
+    let search = "Search names, types, values, OID names, hex bytes";
+    let hex = "arrows move the byte cursor and select the deepest node covering that byte";
+
+    // Where the screen is tall enough, the box holds every description in
+    // full and any key closes it, as before.
+    let mut s = Screen::new(app(&[("cert.der", CERT)]), 100, 50);
+    s.key(KeyCode::Char('?'));
+    let rows = help_rows(&s);
+    assert!(rows.iter().any(|r| r.contains(search)));
+    assert!(!s.text().contains("scroll"));
+    s.key(KeyCode::Down);
+    assert!(!s.text().contains(search));
+
+    // On a narrow screen descriptions wrap under their own column: every
+    // continuation line starts where the descriptions do, with no keys.
+    let mut s = Screen::new(app(&[("cert.der", CERT)]), 60, 40);
+    s.key(KeyCode::Char('?'));
+    // Every row of the list: the first screen, then the row each step
+    // down brings in, until it stops moving.
+    let mut seen = help_rows(&s);
+    loop {
+        let before = help_rows(&s);
+        s.key(KeyCode::Down);
+        let after = help_rows(&s);
+        if after == before {
+            break;
+        }
+        seen.push(after.last().unwrap().clone());
+    }
+    let column = seen[0].chars().position(|c| c == 'M').unwrap();
+    let mut descriptions: Vec<String> = Vec::new();
+    for row in &seen {
+        assert!(row.chars().count() <= 58, "{row}");
+        let keys: String = row.chars().take(column).collect();
+        let text: String = row.chars().skip(column).collect();
+        if keys.trim().is_empty() && !text.trim().is_empty() {
+            assert!(!text.starts_with(' '), "{row}");
+            let last = descriptions.last_mut().unwrap();
+            last.push(' ');
+            last.push_str(text.trim());
+        } else {
+            descriptions.push(text.trim().to_string());
+        }
+    }
+    assert!(descriptions.iter().any(|d| d == search), "{descriptions:?}");
+    assert!(descriptions.iter().any(|d| d == hex), "{descriptions:?}");
+
+    // On a short screen the list scrolls, and the scroll keys keep it open.
+    let mut s = Screen::new(app(&[("cert.der", CERT)]), 80, 24);
+    s.key(KeyCode::Char('?'));
+    assert!(s.text().contains("PgUp PgDn scroll"));
+    assert!(!s.text().contains("In the hex pane"));
+    s.key(KeyCode::End);
+    assert!(s.text().contains("In the hex pane"));
+    s.key(KeyCode::Home);
+    s.key(KeyCode::Down);
+    assert!(s.text().contains("PgUp PgDn scroll"));
+    assert!(!s.text().contains("Move; collapse"));
+    s.key(KeyCode::Esc);
+    assert!(!s.text().contains("PgUp PgDn scroll"));
+    assert!(!s.app.quit);
+}
