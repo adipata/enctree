@@ -345,11 +345,12 @@ fn key_formats_are_told_from_their_shape() {
     assert_eq!(tree[1], "  version: INTEGER 0 (two-prime)");
     assert_eq!(tree[4], "  privateExponent: INTEGER 7");
 
-    // PKCS#8 around an Ed25519 key: the inner OCTET STRING is known.
+    // PKCS#8 around an Ed25519 key: the inner OCTET STRING is known,
+    // by the algorithm, as the key of that curve.
     let pkcs8 = hex("302e 020100 3005 0603 2b6570 0422 0420 \
          0000000000000000000000000000000000000000000000000000000000000000");
     let doc = f.open_as(&pkcs8, "ber");
-    assert_eq!(f.kinds(&doc), ["PrivateKeyInfo", "CurvePrivateKey"]);
+    assert_eq!(f.kinds(&doc), ["PrivateKeyInfo", "Ed25519-PrivateKey"]);
     assert!(has_line(
         &f.tree(&doc),
         "privateKeyAlgorithm: SEQUENCE (id-Ed25519)"

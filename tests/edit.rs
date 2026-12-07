@@ -326,8 +326,11 @@ fn an_edit_in_a_nested_encoding_reaches_the_file() {
     let mut doc = f.open(CERT);
     // A node of a document found inside an OCTET STRING or BIT STRING.
     let mut nested = None;
-    doc.walk(|path, _, node| {
-        if nested.is_none() && path.depth() > 0 && node.children.is_empty() {
+    doc.walk(|path, layer, node| {
+        // Not a part of a key: those have fixed sizes, and a key of
+        // another size is read differently.
+        let ber = layer.format == ber::ID;
+        if nested.is_none() && path.depth() > 0 && node.children.is_empty() && ber {
             nested = Some(path.clone());
         }
     });

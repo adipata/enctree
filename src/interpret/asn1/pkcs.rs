@@ -2,6 +2,7 @@
 //! (RFC 8017), PKCS#8 (RFC 5958), SEC1 EC keys (RFC 5915), and the
 //! parameters of the algorithms they use.
 
+use crate::format::key;
 use crate::interpret::schema::*;
 
 /// The type of the values of an attribute.
@@ -21,7 +22,6 @@ fn private_key(oid: &str) -> Option<&'static str> {
     Some(match oid {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => "RSAPrivateKey",
         "1.2.840.10045.2.1" => "ECPrivateKey",
-        "1.3.101.110" | "1.3.101.111" | "1.3.101.112" | "1.3.101.113" => "CurvePrivateKey",
         _ => return crate::format::key::private_kind(oid),
     })
 }
@@ -90,28 +90,42 @@ pub fn define(s: &mut Schema) {
             field("publicKey", implicit(1, BIT_STRING)).optional(),
         ]),
     );
-    s.define("CurvePrivateKey", OCTET_STRING);
-    // ML-DSA (RFC 9881) and ML-KEM (RFC 9935): the seed, the expanded
-    // key, or both. The byte strings are keys with no ASN.1 in them.
-    for set in crate::format::key::sets() {
-        let Some(kinds) = &set.choice else {
-            continue;
-        };
-        s.define(kinds.seed_kind, OCTET_STRING);
-        s.define(kinds.expanded_kind, OCTET_STRING);
-        let seed = || octets(ref_(kinds.seed_kind));
-        let expanded = || octets(ref_(kinds.expanded_kind));
-        s.define(
-            set.private_kind,
-            choice([
-                field("seed", implicit(0, seed())),
-                field("expandedKey", expanded()),
-                field(
-                    "both",
-                    seq([field("seed", seed()), field("expandedKey", expanded())]),
-                ),
-            ]),
-        );
+    // Keys that are byte strings with no ASN.1 in them, and what
+    // PKCS#8 puts around some of them.
+    s.define(key::EC_POINT, OCTET_STRING);
+    for set in key::sets() {
+        match set.private {
+            key::Private::Undefined | key::Private::Bare { .. } => {}
+            // RFC 8410: CurvePrivateKey ::= OCTET STRING.
+            key::Private::Wrapped { kind, key_kind, .. } => {
+                s.define(key_kind, OCTET_STRING);
+                s.define(kind, octets(ref_(key_kind)));
+            }
+            // ML-DSA (RFC 9881) and ML-KEM (RFC 9935): the seed, the
+            // expanded key, or both.
+            key::Private::Choice {
+                kind,
+                seed_kind,
+                expanded_kind,
+                ..
+            } => {
+                s.define(seed_kind, OCTET_STRING);
+                s.define(expanded_kind, OCTET_STRING);
+                let seed = || octets(ref_(seed_kind));
+                let expanded = || octets(ref_(expanded_kind));
+                s.define(
+                    kind,
+                    choice([
+                        field("seed", implicit(0, seed())),
+                        field("expandedKey", expanded()),
+                        field(
+                            "both",
+                            seq([field("seed", seed()), field("expandedKey", expanded())]),
+                        ),
+                    ]),
+                );
+            }
+        }
     }
     s.define(
         "EncryptedPrivateKeyInfo",
@@ -126,7 +140,7 @@ pub fn define(s: &mut Schema) {
             field("version", named(INTEGER, &[(1, "ecPrivkeyVer1")])),
             field("privateKey", OCTET_STRING),
             field("parameters", explicit(0, ref_("ECParameters"))).optional(),
-            field("publicKey", explicit(1, BIT_STRING)).optional(),
+            field("publicKey", explicit(1, bits_of(ref_(key::EC_POINT)))).optional(),
         ]),
     );
     s.define(

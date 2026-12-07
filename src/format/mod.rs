@@ -225,6 +225,13 @@ pub trait Format: Sync {
     fn exacting(&self) -> bool {
         false
     }
+    /// Whether the tree of a document follows from all of its bytes
+    /// together, so that no part can be read on its own: the layout of
+    /// a key depends on its length. After any change such a document is
+    /// read again as a whole.
+    fn rigid(&self) -> bool {
+        false
+    }
     /// Never fails outright: malformed input gives a partial tree with
     /// diagnostics. Nested documents are attached by the registry.
     fn decode(&self, bytes: &[u8], opts: &DecodeOpts) -> Document;
