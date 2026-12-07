@@ -502,6 +502,8 @@ pub struct Picker {
 pub enum Mode {
     Normal,
     Help,
+    /// The About box: name and version.
+    About,
     /// Typing a search; the selection before it started is restored on
     /// `Esc`.
     Search {
@@ -621,8 +623,8 @@ impl App {
         self.message = None;
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Normal => self.normal_key(key),
-            // Any key closes help; quitting still works from there.
-            Mode::Help => {
+            // Any key closes help or About; quitting still works from there.
+            Mode::Help | Mode::About => {
                 if key.code == KeyCode::Char('q') {
                     self.quit = true;
                 }
@@ -650,6 +652,7 @@ impl App {
             KeyCode::Char(_) if ctrl => {}
             KeyCode::Char('q') if !alt => self.ask_quit(),
             KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('A') => self.mode = Mode::About,
             KeyCode::Left if alt && count > 0 => {
                 self.switch_file((self.active + count - 1) % count)
             }

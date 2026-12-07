@@ -132,6 +132,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     match &app.mode {
         Mode::Help => draw_help(frame),
+        Mode::About => draw_about(frame),
         Mode::Picker(picker) => draw_picker(frame, picker),
         Mode::Input(input) => draw_input(frame, input),
         _ => {}
@@ -627,6 +628,7 @@ const HELP: &[(&str, &str)] = &[
     ("x", "Decode content as... (or remove it)"),
     ("f", "Choose how the file is read, and what as"),
     ("?", "This help"),
+    ("A", "About: version"),
     ("q", "Quit"),
     ("", ""),
     ("In the hex pane", "arrows move the byte cursor and select"),
@@ -733,6 +735,26 @@ fn draw_input(frame: &mut Frame, input: &Input) {
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .block(Block::bordered().title(format!(" {} ", input.title))),
+        popup,
+    );
+}
+
+/// The version Cargo built this binary as, so it always matches
+/// `Cargo.toml`.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn draw_about(frame: &mut Frame) {
+    let lines = vec![
+        Line::from(""),
+        Line::from(Span::styled("enctree", TYPE_STYLE)).centered(),
+        Line::from(format!("Version {VERSION}")).centered(),
+        Line::from(""),
+        Line::from("Press any key to close").centered(),
+    ];
+    let popup = centered(frame.area(), 34, lines.len() as u16 + 2);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(" About ")),
         popup,
     );
 }
