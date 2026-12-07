@@ -20,6 +20,7 @@ bytes are on the right.*
 | CBOR meanings | COSE messages and headers, COSE_Key, CWT claims |
 | JSON meanings | JWS, JWT claims, JWK and JWK sets |
 | KMIP | Request and response messages, with tag and enumeration names |
+| Raw keys | ML-DSA, ML-KEM and SLH-DSA public and private keys, split into their parts (see [Post-quantum keys](#post-quantum-keys)) |
 | Your own | ASN.1 modules for BER/DER and CDDL files for CBOR (see [Schemas](#schemas-of-your-own)) |
 
 The format is detected when a file is opened, and you can always choose another reading with `f`.
@@ -266,11 +267,42 @@ To see what your schemas define and what could not be read:
 enctree --schema acme.asn --check-schemas
 ```
 
+## Post-quantum keys
+
+ML-DSA (FIPS 204), ML-KEM (FIPS 203) and SLH-DSA (FIPS 205) keys are byte strings with no encoding
+of their own: the parts lie at fixed offsets, and the length says which parameter set a key belongs
+to. `enctree` shows each part as a node, so selecting it highlights its bytes, and the detail pane
+of the key lists every part with its offset, size and purpose.
+
+| Key | Parts |
+|---|---|
+| ML-DSA public | `rho`, `t1` |
+| ML-DSA private | `seed` (32 bytes), or expanded: `rho`, `K`, `tr`, `s1`, `s2`, `t0` |
+| ML-KEM public | `t`, `rho` |
+| ML-KEM private | seed: `d`, `z`, or expanded: `s`, `ek` (the public key, with its own parts), `h`, `z` |
+| SLH-DSA public | `PK.seed`, `PK.root` |
+| SLH-DSA private | `SK.seed`, `SK.prf`, `PK.seed`, `PK.root` |
+
+Keys are found in three places:
+
+- **In a SubjectPublicKeyInfo**, also inside a certificate or a request, by the algorithm
+  identifier.
+- **In a PKCS#8 private key.** For ML-DSA and ML-KEM the seed, the expanded key or both
+  (RFC 9881, RFC 9935) are read, and so is the older form with the bare key in the OCTET STRING.
+- **In a file of their own**, such as the `key.pk` and `key.sk` some tools write. An ML-DSA or
+  ML-KEM key is recognised by its exact size when the bytes also look like a key. Keys of 128 bytes
+  or less (seeds, SLH-DSA keys) are not recognised on their own, because too much else has their
+  sizes: choose the reading with `f`.
+
+A key whose size does not fit the algorithm that is named for it, or that holds a number out of
+range, is shown with a warning. The parts can be edited as hex.
+
 ## Limits
 
 - Files are read into memory. There is no streaming of very large files.
 - KMIP is supported in the TTLV encoding only, not in its JSON or XML encodings.
 - Verification does not cover ES512 / P-521, or anything that needs decryption.
+- The packed polynomials inside post-quantum keys are shown as bytes, not as coefficients.
 - Keys cannot be remapped yet, and there is no command palette.
 
 ## Development

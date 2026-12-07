@@ -51,8 +51,14 @@ impl Registry {
             Box::new(format::cbor::Cbor),
             #[cfg(feature = "ttlv")]
             Box::new(format::ttlv::Ttlv),
-            Box::new(format::raw::Raw),
         ];
+        let mut formats = formats;
+        formats.extend(
+            format::key::formats()
+                .into_iter()
+                .map(|key| Box::new(key) as Box<dyn Format>),
+        );
+        formats.push(Box::new(format::raw::Raw));
         Registry {
             formats,
             wrappers: vec![
@@ -137,7 +143,7 @@ impl Registry {
             }
         }
         // Stable sort keeps the order above on ties.
-        candidates.sort_by_key(|c| std::cmp::Reverse(c.confidence));
+        candidates.sort_by_key(|c| std::cmp::Reverse((c.confidence, self.exacting(c.format))));
         candidates
     }
 
@@ -147,7 +153,15 @@ impl Registry {
         let mut all = self.detect(bytes);
         let wrappers = std::iter::once(None).chain(self.wrappers().map(|w| Some(w.id())));
         for wrapper in wrappers {
-            for format in self.formats().filter(|f| f.selectable()) {
+            // What the format would be given to read.
+            let decoded = match wrapper.and_then(|id| self.wrapper(id)) {
+                Some(wrapper) => wrapper.decode(bytes).unwrap_or_default(),
+                None => bytes.to_vec(),
+            };
+            let offered = self
+                .formats()
+                .filter(|f| f.selectable() && f.offered_for(&decoded));
+            for format in offered {
                 let known = all
                     .iter()
                     .any(|c| c.wrapper == wrapper && c.format == format.id());
@@ -666,14 +680,18 @@ impl Registry {
     /// The best format for bytes read directly, without a wrapper.
     fn detect_direct(&self, bytes: &[u8]) -> Option<&dyn Format> {
         // The first of the highest confidence, in registration order.
-        let mut best: Option<(&dyn Format, Confidence)> = None;
+        let mut best: Option<(&dyn Format, (Confidence, bool))> = None;
         for format in self.formats() {
-            let confidence = format.detect(bytes);
-            if confidence > best.map_or(Confidence::None, |(_, c)| c) {
-                best = Some((format, confidence));
+            let rank = (format.detect(bytes), format.exacting());
+            if rank > best.map_or((Confidence::None, true), |(_, r)| r) {
+                best = Some((format, rank));
             }
         }
         best.map(|(f, _)| f)
+    }
+
+    fn exacting(&self, format: FormatId) -> bool {
+        self.format(format).is_some_and(|f| f.exacting())
     }
 
     /// Decodes the content of a node as a nested document, replacing any it

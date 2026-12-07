@@ -22,7 +22,7 @@ fn private_key(oid: &str) -> Option<&'static str> {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => "RSAPrivateKey",
         "1.2.840.10045.2.1" => "ECPrivateKey",
         "1.3.101.110" | "1.3.101.111" | "1.3.101.112" | "1.3.101.113" => "CurvePrivateKey",
-        _ => return None,
+        _ => return crate::format::key::private_kind(oid),
     })
 }
 
@@ -91,6 +91,28 @@ pub fn define(s: &mut Schema) {
         ]),
     );
     s.define("CurvePrivateKey", OCTET_STRING);
+    // ML-DSA (RFC 9881) and ML-KEM (RFC 9935): the seed, the expanded
+    // key, or both. The byte strings are keys with no ASN.1 in them.
+    for set in crate::format::key::sets() {
+        let Some(kinds) = &set.choice else {
+            continue;
+        };
+        s.define(kinds.seed_kind, OCTET_STRING);
+        s.define(kinds.expanded_kind, OCTET_STRING);
+        let seed = || octets(ref_(kinds.seed_kind));
+        let expanded = || octets(ref_(kinds.expanded_kind));
+        s.define(
+            set.private_kind,
+            choice([
+                field("seed", implicit(0, seed())),
+                field("expandedKey", expanded()),
+                field(
+                    "both",
+                    seq([field("seed", seed()), field("expandedKey", expanded())]),
+                ),
+            ]),
+        );
+    }
     s.define(
         "EncryptedPrivateKeyInfo",
         seq([

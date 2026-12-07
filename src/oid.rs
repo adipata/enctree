@@ -514,6 +514,67 @@ const BUILTIN: &[(&str, &str, &str)] = &[
         "id-ml-kem-1024",
         "ML-KEM-1024 key encapsulation",
     ),
+    // SLH-DSA (FIPS 205, RFC 9909).
+    (
+        "2.16.840.1.101.3.4.3.20",
+        "id-slh-dsa-sha2-128s",
+        "SLH-DSA-SHA2-128s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.21",
+        "id-slh-dsa-sha2-128f",
+        "SLH-DSA-SHA2-128f signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.22",
+        "id-slh-dsa-sha2-192s",
+        "SLH-DSA-SHA2-192s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.23",
+        "id-slh-dsa-sha2-192f",
+        "SLH-DSA-SHA2-192f signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.24",
+        "id-slh-dsa-sha2-256s",
+        "SLH-DSA-SHA2-256s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.25",
+        "id-slh-dsa-sha2-256f",
+        "SLH-DSA-SHA2-256f signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.26",
+        "id-slh-dsa-shake-128s",
+        "SLH-DSA-SHAKE-128s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.27",
+        "id-slh-dsa-shake-128f",
+        "SLH-DSA-SHAKE-128f signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.28",
+        "id-slh-dsa-shake-192s",
+        "SLH-DSA-SHAKE-192s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.29",
+        "id-slh-dsa-shake-192f",
+        "SLH-DSA-SHAKE-192f signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.30",
+        "id-slh-dsa-shake-256s",
+        "SLH-DSA-SHAKE-256s signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.31",
+        "id-slh-dsa-shake-256f",
+        "SLH-DSA-SHAKE-256f signature",
+    ),
     // Hash functions and MACs.
     ("1.2.840.113549.2.5", "md5", "MD5 hash"),
     ("1.3.14.3.2.26", "sha1", "SHA-1 hash"),

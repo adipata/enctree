@@ -80,7 +80,7 @@ pub fn parameters(oid: &str) -> Option<&'static str> {
 pub fn public_key(oid: &str) -> Option<&'static str> {
     match oid {
         "1.2.840.113549.1.1.1" | "1.2.840.113549.1.1.10" => Some("RSAPublicKey"),
-        _ => None,
+        _ => crate::format::key::public_kind(oid),
     }
 }
 

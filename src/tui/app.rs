@@ -10,7 +10,7 @@ use super::editing::{Clip, Confirm, Input, PickAction};
 use crate::core::{Confidence, Document, Node, NodePath, Origin, Severity};
 use crate::edit::{self, History, TreePath};
 use crate::format::DecodeOpts;
-use crate::registry::Registry;
+use crate::registry::{Candidate, Registry};
 use crate::search;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -541,8 +541,16 @@ pub struct App {
     pub(super) key_files: Vec<(String, Document)>,
 }
 
-fn confidence_note(confidence: Confidence) -> &'static str {
-    match confidence {
+fn confidence_note(registry: &Registry, candidate: &Candidate) -> &'static str {
+    let exacting = registry
+        .format(candidate.format)
+        .is_some_and(|f| f.exacting());
+    match candidate.confidence {
+        // There is nothing to parse: the size is what fits, and where
+        // detection did not propose it, that is all that does.
+        Confidence::None if exacting => "same size only",
+        _ if exacting => "fits by its size",
+
         Confidence::High => "parses cleanly",
         Confidence::Medium => "parses with errors",
         Confidence::Low => "mostly errors",
@@ -819,7 +827,7 @@ impl App {
             .into_iter()
             .map(|candidate| PickItem {
                 label: self.registry.describe(&candidate),
-                note: confidence_note(candidate.confidence),
+                note: confidence_note(&self.registry, &candidate),
                 action: PickAction::Reopen(candidate),
             })
             .collect();
@@ -856,7 +864,7 @@ impl App {
             .into_iter()
             .map(|candidate| PickItem {
                 label: self.registry.describe(&candidate),
-                note: confidence_note(candidate.confidence),
+                note: confidence_note(&self.registry, &candidate),
                 action: PickAction::Embed(path.clone(), candidate),
             })
             .collect();
