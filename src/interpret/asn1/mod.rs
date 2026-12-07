@@ -278,10 +278,23 @@ impl Interpreter for Asn1 {
 
         notes
             .hints
-            .extend(matcher.embeds.iter().map(|&(node, kind)| Hint {
-                node,
-                format: FormatId("ber"),
-                kind: Some(kind),
+            .extend(matcher.embeds.iter().map(|&(node, kind)| {
+                // A key that is a plain byte string is read by the format
+                // for such keys, which is told the parameter set.
+                let host = doc.node(node);
+                let len = host.span.content_len.saturating_sub(host.payload_skip());
+                match crate::format::key::site(kind, len) {
+                    Some((format, set)) => Hint {
+                        node,
+                        format,
+                        kind: Some(set),
+                    },
+                    None => Hint {
+                        node,
+                        format: FormatId("ber"),
+                        kind: Some(kind),
+                    },
+                }
             }));
         notes.labels.extend(matcher.labels);
         notes.bits.extend(matcher.bits);

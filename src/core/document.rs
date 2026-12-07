@@ -181,8 +181,9 @@ pub enum Header {
     CborPair,
     Json(JsonHeader),
     Ttlv(TtlvHeader),
-    /// The whole buffer of a `raw` document, which has no structure of its
-    /// own.
+    /// Bytes with no header: the whole buffer of a `raw` document, which
+    /// has no structure of its own, and the parts of a key that lie side
+    /// by side.
     Raw,
 }
 

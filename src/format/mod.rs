@@ -8,6 +8,7 @@ pub mod cbor;
 pub mod jose_compact;
 #[cfg(feature = "json")]
 pub mod json;
+pub mod key;
 #[cfg(feature = "pem")]
 pub mod pem;
 pub mod raw;
@@ -211,7 +212,19 @@ pub trait Format: Sync {
     fn selectable(&self) -> bool {
         true
     }
+    /// Whether the "decode as" dialogs offer the format for these bytes.
+    /// A format that only ever fits bytes of a few sizes is left out
+    /// for all others.
+    fn offered_for(&self, _bytes: &[u8]) -> bool {
+        true
+    }
     fn detect(&self, bytes: &[u8]) -> Confidence;
+    /// Whether the format only fits bytes of a few exact sizes. Where
+    /// two formats are as sure of some bytes, such a format is
+    /// believed over one that merely read part of them without error.
+    fn exacting(&self) -> bool {
+        false
+    }
     /// Never fails outright: malformed input gives a partial tree with
     /// diagnostics. Nested documents are attached by the registry.
     fn decode(&self, bytes: &[u8], opts: &DecodeOpts) -> Document;
