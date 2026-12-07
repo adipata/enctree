@@ -410,6 +410,34 @@ fn help_quit_and_small_terminals() {
     }
 }
 
+#[test]
+fn about_shows_the_cargo_version() {
+    // Tall enough for the whole help in one column.
+    let mut screen = Screen::new(app(&[("cert.der", CERT)]), 80, 40);
+    screen.key(KeyCode::Char('?'));
+    assert!(screen.text().contains("About: version"));
+    screen.key(KeyCode::Esc);
+
+    screen.key(KeyCode::Char('A'));
+    assert_eq!(screen.app.mode, Mode::About);
+    let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    assert!(screen.text().contains(&version));
+    assert!(screen.text().contains(r"o-''|\_____/)"));
+    assert_eq!(ui::VERSION, env!("CARGO_PKG_VERSION"));
+    // Any key closes it without acting on the tree.
+    screen.key(KeyCode::Down);
+    assert_eq!(screen.app.mode, Mode::Normal);
+    assert!(!screen.text().contains(&version));
+    assert!(!screen.app.quit);
+
+    // Tiny screens do not panic.
+    for (w, h) in [(1, 1), (10, 3), (20, 5)] {
+        let mut small = Screen::new(app(&[("cert.der", CERT)]), w, h);
+        small.key(KeyCode::Char('A'));
+        small.key(KeyCode::Esc);
+    }
+}
+
 const BUNDLE: &[u8] = include_bytes!("data/bundle.pem");
 
 #[test]

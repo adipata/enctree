@@ -507,6 +507,8 @@ pub enum Mode {
         scroll: u16,
         max_scroll: u16,
     },
+    /// The About box: logo, name and version.
+    About,
     /// Typing a search; the selection before it started is restored on
     /// `Esc`.
     Search {
@@ -650,6 +652,12 @@ impl App {
                     None => {}
                 }
             }
+            // Any key closes About; quitting still works from there.
+            Mode::About => {
+                if key.code == KeyCode::Char('q') {
+                    self.quit = true;
+                }
+            }
             Mode::Search { input, origin } => self.search_key(key, input, origin),
             Mode::Goto { input } => self.goto_key(key, input),
             Mode::Picker(picker) => self.picker_key(key, picker),
@@ -678,6 +686,7 @@ impl App {
                     max_scroll: 0,
                 }
             }
+            KeyCode::Char('A') => self.mode = Mode::About,
             KeyCode::Left if alt && count > 0 => {
                 self.switch_file((self.active + count - 1) % count)
             }
