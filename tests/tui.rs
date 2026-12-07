@@ -422,6 +422,7 @@ fn about_shows_the_cargo_version() {
     assert_eq!(screen.app.mode, Mode::About);
     let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
     assert!(screen.text().contains(&version));
+    assert!(screen.text().contains(r"o-''|\_____/)"));
     assert_eq!(ui::VERSION, env!("CARGO_PKG_VERSION"));
     // Any key closes it without acting on the tree.
     screen.key(KeyCode::Down);

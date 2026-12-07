@@ -743,14 +743,30 @@ fn draw_input(frame: &mut Frame, input: &Input) {
 /// `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The About box logo. Lines are padded to one width, so centring each
+/// keeps them lined up.
+const LOGO: &[&str] = &[
+    r"   __",
+    r"o-''|\_____/)",
+    r" \_/|_)     )",
+    r"    \  __  /",
+    r"    (_/ (_/    Woof!",
+];
+
 fn draw_about(frame: &mut Frame) {
-    let lines = vec![
+    let width = LOGO.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let mut lines: Vec<Line> = vec![Line::from("")];
+    lines.extend(
+        LOGO.iter()
+            .map(|l| Line::from(Span::styled(format!("{l:<width$}"), TYPE_STYLE)).centered()),
+    );
+    lines.extend([
         Line::from(""),
         Line::from(Span::styled("enctree", TYPE_STYLE)).centered(),
         Line::from(format!("Version {VERSION}")).centered(),
         Line::from(""),
         Line::from("Press any key to close").centered(),
-    ];
+    ]);
     let popup = centered(frame.area(), 34, lines.len() as u16 + 2);
     frame.render_widget(Clear, popup);
     frame.render_widget(
