@@ -89,8 +89,8 @@ cargo install --path .
 ```
 
 Formats and optional parts are Cargo features, all on by default: `ber`, `pem`, `cbor`, `json`,
-`jose`, `ttlv`, `clipboard` (system clipboard) and `verify` (signature and MAC checks). For example,
-a build without the cryptography and clipboard dependencies:
+`jose`, `ttlv`, `clipboard` (system clipboard), `verify` (signature and MAC checks) and `sign`
+(signing again). For example, a build without the cryptography and clipboard dependencies:
 
 ```sh
 cargo install --path . --no-default-features --features ber,pem,cbor,json,jose,ttlv
@@ -216,6 +216,7 @@ when it is open in the tree.
 |---|---|
 | `v` | Validate: list every problem in the file and jump to one |
 | `V` | Verify signatures and MACs with the keys at hand |
+| `s` | Sign a changed certificate, request or CRL again with a private key |
 
 ![Editing a value in place](docs/screenshots/editing.png)
 
@@ -241,6 +242,26 @@ Structures that need decryption (JWE, COSE_Encrypt, CMS EnvelopedData) are not v
 ![The result of verifying a signature, with the three verdicts](docs/screenshots/verify.png)
 
 *Verification. Decoded, valid and verified are reported separately.*
+
+### Signing again
+
+After a change to a certificate, a certification request or a CRL, `s` makes a new signature over
+the body as it is now, with the algorithm that `signatureAlgorithm` names, and puts it in place of
+the old one. The private key is a PKCS#8 file (PEM `PRIVATE KEY` or DER), open in another tab or
+given by its path from the dialog:
+
+```sh
+enctree leaf.pem issuer.pem issuer-key.pem
+```
+
+The dialog lists the keys that can make the signature. The key the structure expects comes first,
+marked `✓`: the issuer's, when its certificate is open, or the certificate's own when it is
+self-signed. A key known to be another one is marked `!`. The new signature is verified at once, and
+`u` takes it back. RSA (PKCS#1 v1.5 and PSS), ECDSA on P-256 and P-384, and Ed25519 keys can sign.
+Encrypted PKCS#8 files are not read: decrypt them first (`openssl pkcs8 -in key.pem -out plain.pem`).
+
+Signers are behind the `sign::Signer` trait (name, public key, supported algorithms, sign), so that
+keys held elsewhere (a PKCS#11 token, a signing service) can be added beside the PKCS#8 one.
 
 ## Configuration
 

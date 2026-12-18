@@ -4,7 +4,7 @@ version = "1.3.0"
 edition = "2024"
 
 [features]
-default = ["ber", "pem", "cbor", "json", "jose", "ttlv", "clipboard", "verify"]
+default = ["ber", "pem", "cbor", "json", "jose", "ttlv", "clipboard", "verify", "sign"]
 # Formats compiled into the binary. `raw` and the text wrappers are always
 # present.
 ber = []
@@ -32,6 +32,15 @@ verify = [
     "dep:sha1",
     "dep:sha2",
     "dep:hmac",
+]
+# Signing a changed certificate, request or CRL again (`s`), with a
+# PKCS#8 private key or another implementation of `sign::Signer`.
+sign = [
+    "verify",
+    "rsa/getrandom",
+    "p256/pkcs8",
+    "p384/pkcs8",
+    "ed25519-dalek/pkcs8",
 ]
 
 [dependencies]

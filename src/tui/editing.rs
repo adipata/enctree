@@ -69,6 +69,16 @@ pub(super) enum PickAction {
     /// Ask for a file with keys to verify with.
     #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     KeyFile,
+    /// Sign the signature target at this index with the signer at that
+    /// one, both in the order `App::sign` lists them.
+    #[cfg_attr(not(feature = "sign"), allow(dead_code))]
+    Sign {
+        target: usize,
+        signer: usize,
+    },
+    /// Ask for a file with a private key to sign with.
+    #[cfg_attr(not(feature = "sign"), allow(dead_code))]
+    SignKeyFile,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +117,7 @@ pub(super) enum Purpose {
     Edit { at: TreePath, kind: EditorKind },
     Open,
     KeyFile,
+    SignKeyFile,
     SaveAs,
     PemLabel { path: PathBuf },
     Load,
@@ -507,6 +518,7 @@ impl App {
             KeyCode::Char('C') => self.toggle_canonical(),
             KeyCode::Char('v') => self.problems(),
             KeyCode::Char('V') => self.verify(),
+            KeyCode::Char('s') => self.sign(),
             _ => return false,
         }
         true
@@ -1469,6 +1481,8 @@ impl App {
             PickAction::ToggleBit { at, bit } => self.toggle_bit(at, bit),
             PickAction::NamedValue { at, value } => self.set_named_value(at, value),
             PickAction::KeyFile => self.ask_key_file(),
+            PickAction::Sign { target, signer } => self.sign_with(target, signer),
+            PickAction::SignKeyFile => self.ask_sign_key_file(),
             PickAction::Write(path, bytes) => {
                 self.message = Some(match write_atomic(&path, &bytes) {
                     Ok(()) => format!("wrote {} ({})", path.display(), plural(bytes.len(), "byte")),
@@ -1607,6 +1621,13 @@ impl App {
             Purpose::KeyFile => {
                 let path = typed_path(&input.text)?;
                 match self.add_key_file(&path) {
+                    Ok(()) => None,
+                    Err(message) => refuse(input, message),
+                }
+            }
+            Purpose::SignKeyFile => {
+                let path = typed_path(&input.text)?;
+                match self.add_sign_key_file(&path) {
                     Ok(()) => None,
                     Err(message) => refuse(input, message),
                 }

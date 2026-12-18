@@ -9,7 +9,7 @@
 //! keys of the other documents. Nothing here judges whether a key is to
 //! be trusted.
 
-mod crypto;
+pub(crate) mod crypto;
 
 use crate::core::{Document, Header, JsonKind, NodeId, Value, Verification};
 use crate::format::DecodeOpts;
@@ -93,7 +93,7 @@ impl std::fmt::Debug for Key {
 }
 
 impl Key {
-    fn fits(&self, alg: &Alg) -> bool {
+    pub(crate) fn fits(&self, alg: &Alg) -> bool {
         matches!(
             (alg, self),
             (Alg::RsaPkcs1(_) | Alg::RsaPss { .. }, Key::Rsa { .. })
@@ -136,6 +136,9 @@ pub struct Target {
     /// The digest a CMS signer vouches for, and what it is the digest
     /// of.
     pub digest: Option<(Hash, Vec<u8>, Vec<u8>)>,
+    /// The signature is the BIT STRING of a certificate, request or CRL
+    /// and is made over `message` alone: it can be made again.
+    pub resignable: bool,
 }
 
 /// The result for one target.
@@ -154,7 +157,7 @@ fn opts() -> DecodeOpts {
     }
 }
 
-fn span_bytes(doc: &Document, id: NodeId) -> &[u8] {
+pub(crate) fn span_bytes(doc: &Document, id: NodeId) -> &[u8] {
     &doc.buffer[doc.node(id).span.range()]
 }
 
@@ -335,6 +338,7 @@ impl<'a> Typed<'a> {
                 .map(|i| span_bytes(doc, i).to_vec()),
             kid: None,
             digest: None,
+            resignable: true,
         };
         match body {
             // A self-signed certificate names its own key.
@@ -408,6 +412,7 @@ impl<'a> Typed<'a> {
             issuer: None,
             kid: None,
             digest: None,
+            resignable: false,
         };
         match attributes {
             // The attributes are signed as the SET they are, not under
@@ -646,7 +651,7 @@ pub fn keys(doc: &Document, source: &str) -> Vec<Candidate> {
 
 /// Calls `visit` for a document and every document nested in it, with
 /// the hosts that lead there.
-fn each_layer<'a>(
+pub(crate) fn each_layer<'a>(
     doc: &'a Document,
     hosts: &mut Vec<NodeId>,
     visit: &mut impl FnMut(&'a Document, &[NodeId]),
@@ -779,6 +784,7 @@ fn cose_target(
         issuer: None,
         kid: header(4),
         digest: None,
+        resignable: false,
     })
 }
 
@@ -862,6 +868,7 @@ fn jws_target(
         issuer: None,
         kid: text("kid").map(|k| k.as_bytes().to_vec()),
         digest: None,
+        resignable: false,
     }
 }
 

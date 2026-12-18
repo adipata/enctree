@@ -4,6 +4,7 @@ pub mod app;
 pub mod clipboard;
 pub mod editing;
 mod semantic;
+mod signing;
 pub mod ui;
 
 use std::io;

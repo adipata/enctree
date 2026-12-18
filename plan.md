@@ -66,6 +66,7 @@ src/
     x509/ pkcs/ cms/ cose/ cwt/ jose/ kmip
     schema.rs        declarative schema tables shared by interpreters
   verify/            signature and MAC checks
+  sign/              signing again (Signer trait, PKCS#8 keys)
   tui/               app state, panes, editors, key map, clipboard
 ```
 

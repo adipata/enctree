@@ -1,0 +1,351 @@
+//! Signing a changed certificate, request or CRL again (`s`).
+#![cfg(all(feature = "sign", feature = "pem"))]
+
+use enctree::core::{Document, Source};
+use enctree::format::DecodeOpts;
+use enctree::interpret::SIGNATURE_RULE;
+use enctree::registry::Registry;
+use enctree::tui::ui;
+use enctree::tui::{App, Mode};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+const CA: &[u8] = include_bytes!("data/sign-ca.pem");
+const CA_KEY: &[u8] = include_bytes!("data/sign-ca-key.pem");
+const LEAF: &[u8] = include_bytes!("data/sign-leaf.pem");
+const LEAF_KEY: &[u8] = include_bytes!("data/sign-leaf-key.pem");
+const ED25519: &[u8] = include_bytes!("data/sign-ed25519.pem");
+const ED25519_KEY: &[u8] = include_bytes!("data/sign-ed25519-key.pem");
+const PSS: &[u8] = include_bytes!("data/sign-pss.pem");
+const P384_KEY: &[u8] = include_bytes!("data/sign-p384-key.pem");
+const COSE_KEY: &[u8] = include_bytes!("data/key.cose");
+
+fn open(registry: &Registry, bytes: &[u8]) -> Document {
+    registry.open(Source::from_bytes(bytes.to_vec()), &DecodeOpts::default())
+}
+
+struct Screen {
+    app: App,
+    terminal: Terminal<TestBackend>,
+}
+
+#[allow(dead_code)]
+impl Screen {
+    fn with(docs: impl FnOnce(&Registry) -> Vec<Document>) -> Self {
+        let registry = Registry::builtin();
+        let docs = docs(&registry);
+        let mut screen = Screen {
+            app: App::new(registry, docs),
+            terminal: Terminal::new(TestBackend::new(140, 44)).unwrap(),
+        };
+        screen.draw();
+        screen
+    }
+
+    fn draw(&mut self) {
+        self.terminal
+            .draw(|frame| ui::draw(frame, &mut self.app))
+            .unwrap();
+    }
+
+    fn key(&mut self, code: KeyCode) {
+        self.key_mod(code, KeyModifiers::NONE);
+    }
+
+    fn key_mod(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        self.app.handle_key(KeyEvent::new(code, modifiers));
+        self.draw();
+    }
+
+    fn char(&mut self, c: char) {
+        self.key(KeyCode::Char(c));
+    }
+
+    fn ctrl(&mut self, c: char) {
+        self.key_mod(KeyCode::Char(c), KeyModifiers::CONTROL);
+    }
+
+    fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.char(c);
+        }
+    }
+
+    /// Replaces what the open input holds and accepts it.
+    fn enter(&mut self, text: &str) {
+        assert!(
+            matches!(self.app.mode, Mode::Input(_)),
+            "{:?}",
+            self.app.mode
+        );
+        self.ctrl('u');
+        self.type_text(text);
+        self.key(KeyCode::Enter);
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let buffer = self.terminal.backend().buffer();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn text(&self) -> String {
+        self.lines().join("\n")
+    }
+
+    fn status(&self) -> String {
+        self.lines().pop().unwrap()
+    }
+
+    /// The lines of the tree pane, without indentation.
+    fn tree(&self) -> Vec<String> {
+        let lines = self.lines();
+        lines[2..lines.len() - 2]
+            .iter()
+            .map(|line| {
+                let inner: String = line.chars().skip(1).collect();
+                inner.split('│').next().unwrap().trim().to_string()
+            })
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    /// The tree line of the selected node, without indentation.
+    fn selected_line(&self) -> String {
+        let view = self.app.view().unwrap();
+        let selected = view.selected.as_ref().expect("a node is selected");
+        let row = view
+            .rows()
+            .iter()
+            .position(|r| &r.path == selected)
+            .unwrap();
+        let line = &self.lines()[2 + row - view.tree_scroll];
+        let inner: String = line.chars().skip(1).collect();
+        inner.split('│').next().unwrap().trim().to_string()
+    }
+
+    /// Chooses the item with this label in the open dialog.
+    fn pick(&mut self, label: &str) {
+        let index = match &self.app.mode {
+            Mode::Picker(picker) => picker
+                .items
+                .iter()
+                .position(|i| i.label == label || i.label.starts_with(label))
+                .unwrap_or_else(|| {
+                    let labels: Vec<_> = picker.items.iter().map(|i| &i.label).collect();
+                    panic!("no item {label} in {labels:?}")
+                }),
+            other => panic!("no dialog open: {other:?}; status: {}", self.status()),
+        };
+        self.key(KeyCode::Home);
+        for _ in 0..index {
+            self.key(KeyCode::Down);
+        }
+        self.key(KeyCode::Enter);
+    }
+
+    /// Selects the first node matching a search.
+    fn find(&mut self, text: &str) {
+        self.find_nth(text, 0);
+    }
+
+    /// Selects the node `skip` hits after the first one matching a search.
+    fn find_nth(&mut self, text: &str, skip: usize) {
+        self.key(KeyCode::Home);
+        self.char('/');
+        self.type_text(text);
+        self.key(KeyCode::Enter);
+        for _ in 0..skip {
+            self.char('n');
+        }
+        self.key(KeyCode::Esc);
+        assert!(
+            self.selected_line().contains(text),
+            "{text} not found; on {}",
+            self.selected_line()
+        );
+    }
+
+    fn doc(&self) -> &Document {
+        &self.app.view().unwrap().doc
+    }
+}
+
+fn picker(s: &Screen) -> Vec<String> {
+    match &s.app.mode {
+        Mode::Picker(picker) => picker.items.iter().map(|i| i.label.clone()).collect(),
+        other => panic!("no dialog open: {other:?}; status: {}", s.status()),
+    }
+}
+
+fn title(s: &Screen) -> String {
+    match &s.app.mode {
+        Mode::Picker(picker) => picker.title.clone(),
+        other => panic!("no dialog open: {other:?}; status: {}", s.status()),
+    }
+}
+
+#[allow(dead_code)]
+fn stale(doc: &Document) -> usize {
+    let mut count = 0;
+    doc.walk(|_, _, node| {
+        count += node
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule_id == SIGNATURE_RULE)
+            .count();
+    });
+    count
+}
+
+/// Changes the serial number, so that the signature no longer fits.
+fn change(s: &mut Screen) {
+    s.find("serialNumber");
+    s.key(KeyCode::Enter);
+    s.enter("4242");
+    s.char('V');
+    assert!(picker(s)[0].starts_with("✗ "), "{:#?}", picker(s));
+    s.key(KeyCode::Esc);
+    assert_eq!(stale(s.doc()), 1);
+}
+
+/// Checks that `V` now verifies the signature.
+fn verifies(s: &mut Screen, with: &str) {
+    s.char('V');
+    assert_eq!(
+        title(s),
+        "Verification: 1 of 1 verified",
+        "{:#?}",
+        picker(s)
+    );
+    assert!(picker(s)[0].contains(with), "{:#?}", picker(s));
+    s.key(KeyCode::Esc);
+}
+
+#[test]
+fn a_self_signed_certificate_is_signed_with_its_key_in_another_tab() {
+    let mut s = Screen::with(|r| vec![open(r, ED25519), open(r, ED25519_KEY)]);
+    change(&mut s);
+    s.char('s');
+    assert_eq!(title(&s), "Sign again: choose a key");
+    let items = picker(&s);
+    assert!(
+        items[0].starts_with(
+            "✓ Sign signature over tbsCertificate (id-Ed25519) with the Ed25519 private key"
+        ),
+        "{items:#?}"
+    );
+    assert_eq!(
+        items.last().unwrap(),
+        "Sign with the private key in a file…"
+    );
+    s.pick("✓ Sign");
+    assert!(
+        s.status().contains("signed signature over tbsCertificate"),
+        "{}",
+        s.status()
+    );
+    // The new signature is checked at once: nothing is stale any more.
+    assert_eq!(stale(s.doc()), 0);
+    verifies(&mut s, "self-signed");
+    // Undo brings the old signature back.
+    s.char('u');
+    s.char('V');
+    assert!(picker(&s)[0].starts_with("✗ "), "{:#?}", picker(&s));
+}
+
+#[test]
+fn an_issued_certificate_is_signed_with_the_issuers_key() {
+    let mut s = Screen::with(|r| {
+        vec![
+            open(r, LEAF),
+            open(r, LEAF_KEY),
+            open(r, CA),
+            open(r, CA_KEY),
+        ]
+    });
+    change(&mut s);
+    s.char('s');
+    let items = picker(&s);
+    // The leaf's own RSA key cannot make an ECDSA signature.
+    assert_eq!(items.len(), 2, "{items:#?}");
+    assert!(
+        items[0].starts_with(
+            "✓ Sign signature over tbsCertificate (ecdsa-with-SHA256) with the P-256 private key"
+        ),
+        "{items:#?}"
+    );
+    s.pick("✓ Sign");
+    verifies(&mut s, "signing ca");
+}
+
+#[test]
+fn another_key_than_the_expected_one_is_marked_and_named() {
+    let mut s = Screen::with(|r| vec![open(r, CA), open(r, P384_KEY)]);
+    change(&mut s);
+    s.char('s');
+    let items = picker(&s);
+    assert!(items[0].starts_with("! Sign"), "{items:#?}");
+    s.pick("! Sign");
+    assert!(
+        s.status().contains("NOT the expected key"),
+        "{}",
+        s.status()
+    );
+    s.char('V');
+    assert!(picker(&s)[0].starts_with("✗ "), "{:#?}", picker(&s));
+}
+
+#[test]
+fn the_key_can_come_from_a_file() {
+    let mut s = Screen::with(|r| vec![open(r, PSS)]);
+    change(&mut s);
+    s.char('s');
+    let items = picker(&s);
+    assert!(
+        items[0].starts_with(
+            "? signature over tbsCertificate (id-RSASSA-PSS): no private key at hand fits it"
+        ),
+        "{items:#?}"
+    );
+    s.pick("Sign with the private key in a file");
+    // Files that hold no key that can sign are refused, with the reason.
+    s.enter("tests/data/no-such-file");
+    assert!(s.text().contains("cannot read"), "{}", s.text());
+    s.enter("tests/data/sign-ca-key-encrypted.pem");
+    assert!(
+        s.text().contains("the private key is encrypted"),
+        "{}",
+        s.text()
+    );
+    s.enter("tests/data/ec-p256-sec1.pem");
+    assert!(s.text().contains("not PKCS#8"), "{}", s.text());
+    s.enter("tests/data/sign-ca.pem");
+    assert!(
+        s.text().contains("no PKCS#8 private key found"),
+        "{}",
+        s.text()
+    );
+    s.enter("tests/data/sign-leaf-key.pem");
+    let items = picker(&s);
+    assert!(items[0].starts_with("✓ Sign signature over tbsCertificate (id-RSASSA-PSS) with the RSA private key in sign-leaf-key.pem"), "{items:#?}");
+    s.pick("✓ Sign");
+    verifies(&mut s, "self-signed");
+}
+
+#[test]
+fn nothing_to_sign_says_so() {
+    let mut s = Screen::with(|r| vec![open(r, COSE_KEY)]);
+    s.char('s');
+    assert!(
+        s.status().contains("nothing here is a certificate"),
+        "{}",
+        s.status()
+    );
+}

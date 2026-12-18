@@ -14,6 +14,8 @@ pub mod interpret;
 pub mod oid;
 pub mod registry;
 pub mod search;
+#[cfg(feature = "sign")]
+pub mod sign;
 pub mod tui;
 #[cfg(feature = "verify")]
 pub mod verify;

@@ -615,6 +615,7 @@ const HELP: &[(&str, &str)] = &[
     ("c / C", "Canonicalise the node / canonical form for edits"),
     ("v", "Validate: list every problem in the file"),
     ("V", "Verify signatures and MACs with the keys at hand"),
+    ("s", "Sign a changed certificate, request or CRL again"),
     ("a / i / o", "Add inside / before / after"),
     ("d", "Delete the node"),
     ("Alt+↑ Alt+↓ or K J", "Move the node among its siblings"),
