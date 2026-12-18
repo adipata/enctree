@@ -22,6 +22,7 @@ use crate::core::{
     Confidence, Diagnostic, Document, FormatId, Header, InterpChoice, Label, Node, NodeId,
     Severity, Span, Value,
 };
+use crate::format::curve;
 use crate::format::{
     ContentOverrides, DecodeOpts, Edit, EditError, EditorKind, EmbedSite, Format, hex_text,
     parse_hex,
@@ -218,6 +219,9 @@ pub struct Set {
     pub public_kind: &'static str,
     public: FormatId,
     pub private: Private,
+    /// `ML-DSA-65-Signature`, and the format of signatures, where they
+    /// have parts to show.
+    signature: Option<(&'static str, FormatId)>,
 }
 
 /// How the private key of a parameter set lies in the privateKey of a
@@ -271,14 +275,27 @@ fn leak(text: String) -> &'static str {
 
 const NIST: &str = "2.16.840.1.101.3.4";
 
-fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
+fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 3] {
     let (public, private) = (FormatId("mldsa-pub"), FormatId("mldsa-priv"));
-    // Name, arc under sigAlgs, k, l, eta (FIPS 204, table 1).
+    let signature = FormatId("mldsa-sig");
+    // Name, arc under sigAlgs, k, l, eta, then for signatures the size
+    // of c̃ (λ/4), the bits of a coefficient of z (1 + bitlen(γ1 − 1))
+    // and ω (FIPS 204, table 1).
     let params = [
-        ("ML-DSA-44", 17, 4usize, 4usize, 2u32),
-        ("ML-DSA-65", 18, 6, 5, 4),
-        ("ML-DSA-87", 19, 8, 7, 2),
+        (
+            "ML-DSA-44",
+            17,
+            4usize,
+            4usize,
+            2u32,
+            32usize,
+            18usize,
+            80usize,
+        ),
+        ("ML-DSA-65", 18, 6, 5, 4, 48, 20, 55),
+        ("ML-DSA-87", 19, 8, 7, 2, 64, 20, 75),
     ];
+    let mut signature_layouts = Vec::new();
     let rho = || {
         Part::new("rho", 32, "ρ, public seed of the matrix A")
             .detail("the matrix is expanded from it, not stored")
@@ -294,7 +311,7 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
                 .detail("the public and the expanded private key are derived from it"),
         ],
     }];
-    for (name, arc, k, l, eta) in params {
+    for (name, arc, k, l, eta, c_tilde, z_bits, omega) in params {
         // A coefficient of s1 or s2 is in [-eta, eta], written as eta
         // minus it in as many bits as 2·eta takes.
         let bits = if eta == 2 { 3 } else { 4 };
@@ -345,6 +362,26 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
                 expanded_kind: leak(format!("{name}-ExpandedKey")),
                 format: private,
             },
+            signature: Some((leak(format!("{name}-Signature")), signature)),
+        });
+        signature_layouts.push(Layout {
+            what: "signature",
+            spec: "FIPS 204: sigEncode",
+            sets: vec![name],
+            lead: &[],
+            parts: vec![
+                Part::new("c_tilde", c_tilde, "c̃, commitment hash")
+                    .detail("the challenge polynomial c is expanded from it"),
+                Part::new("z", l * 32 * z_bits, "response vector z = y + c·s1").detail(format!(
+                    "{l} polynomials of 256 coefficients, {z_bits} bits each"
+                )),
+                Part::new("h", omega + k, "hint h")
+                    .detail(format!(
+                        "where the 1s of the {k} hint polynomials are: up to {omega} positions, \
+                         then for each polynomial how many there are up to its end"
+                    ))
+                    .means(hints),
+            ],
         });
     }
     [
@@ -362,7 +399,24 @@ fn ml_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             detected: true,
             layouts: private_layouts,
         },
+        Family {
+            id: signature,
+            name: "ML-DSA signature",
+            short: "ML-DSA",
+            detected: false,
+            layouts: signature_layouts,
+        },
     ]
+}
+
+/// How many 1s the hint of an ML-DSA signature has: the last byte, which
+/// counts those of every polynomial.
+fn hints(bytes: &[u8]) -> String {
+    match bytes.last() {
+        Some(1) => "1 hint".to_string(),
+        Some(n) => format!("{n} hints"),
+        None => String::new(),
+    }
 }
 
 fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
@@ -430,6 +484,7 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
                 expanded_kind: leak(format!("{name}-ExpandedKey")),
                 format: private,
             },
+            signature: None,
         });
     }
     [
@@ -450,8 +505,10 @@ fn ml_kem(sets: &mut Vec<Set>) -> [Family; 2] {
     ]
 }
 
-fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
+fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 3] {
     let (public, private) = (FormatId("slhdsa-pub"), FormatId("slhdsa-priv"));
+    let signature = FormatId("slhdsa-sig");
+    let mut signature_layouts = Vec::new();
     let pk = |n: usize| {
         vec![
             Part::new("PK.seed", n, "public seed")
@@ -466,10 +523,12 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
     for (i, n) in [16usize, 24, 32].into_iter().enumerate() {
         let level = [128, 192, 256][i];
         let mut names = Vec::new();
+        let mut by_variant: [Vec<&'static str>; 2] = Default::default();
         for (h, hash) in ["SHA2", "SHAKE"].into_iter().enumerate() {
             for (v, variant) in ["s", "f"].into_iter().enumerate() {
                 let name = leak(format!("SLH-DSA-{hash}-{level}{variant}"));
                 names.push(name);
+                by_variant[v].push(name);
                 sets.push(Set {
                     name,
                     oid: leak(format!("{NIST}.3.{}", 20 + h * 6 + i * 2 + v)),
@@ -479,8 +538,12 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
                         kind: leak(format!("{name}-PrivateKey")),
                         format: private,
                     },
+                    signature: Some((leak(format!("{name}-Signature")), signature)),
                 });
             }
+        }
+        for (v, sets) in by_variant.into_iter().enumerate() {
+            signature_layouts.push(slh_dsa_signature(n, SLH_DSA_TREES[i][v], sets));
         }
         public_layouts.push(Layout {
             what: "public key",
@@ -518,7 +581,90 @@ fn slh_dsa(sets: &mut Vec<Set>) -> [Family; 2] {
             detected: false,
             layouts: private_layouts,
         },
+        Family {
+            id: signature,
+            name: "SLH-DSA signature",
+            short: "SLH-DSA",
+            detected: false,
+            layouts: signature_layouts,
+        },
     ]
+}
+
+/// The trees of an SLH-DSA parameter set: layers of the hypertree d,
+/// height of each h′, height of a FORS tree a, FORS trees k (FIPS 205,
+/// table 2), for 128, 192 and 256 bits, small then fast.
+const SLH_DSA_TREES: [[(usize, usize, usize, usize); 2]; 3] = [
+    [(7, 9, 12, 14), (22, 3, 6, 33)],
+    [(7, 9, 14, 17), (22, 3, 8, 33)],
+    [(8, 8, 14, 22), (17, 4, 9, 35)],
+];
+
+/// R, then a FORS signature of the message, then the hypertree
+/// signature of the FORS public key: an XMSS signature for each layer,
+/// from the bottom up (FIPS 205, figures 13, 14 and 17).
+fn slh_dsa_signature(
+    n: usize,
+    (d, height, a, k): (usize, usize, usize, usize),
+    sets: Vec<&'static str>,
+) -> Layout {
+    // WOTS+ with w = 16: two chains per byte of the hash, and three for
+    // the checksum.
+    let chains = 2 * n + 3;
+    let fors = (0..k)
+        .map(|i| {
+            Part::group(
+                leak(format!("tree {i}")),
+                "FORS tree",
+                vec![
+                    Part::new("sk", n, "revealed secret leaf")
+                        .detail("chosen by a few bits of the message digest"),
+                    Part::new("auth", a * n, "authentication path")
+                        .detail(format!("{a} sibling hashes from the leaf up to the root")),
+                ],
+            )
+        })
+        .collect();
+    let layers = (0..d)
+        .map(|i| {
+            let signs = if i == 0 {
+                "the FORS public key"
+            } else {
+                "the root of the layer below"
+            };
+            let wots = Part::new("WOTS+", chains * n, "WOTS+ signature").detail(format!(
+                "{chains} hash chain values of {n} bytes, signing {signs}"
+            ));
+            Part::group(
+                leak(format!("layer {i}")),
+                "XMSS signature",
+                vec![
+                    wots,
+                    Part::new("auth", height * n, "authentication path").detail(format!(
+                        "{height} sibling hashes from the leaf up to the root of the tree"
+                    )),
+                ],
+            )
+        })
+        .collect();
+    Layout {
+        what: "signature",
+        spec: "FIPS 205: R ‖ SIG_FORS ‖ SIG_HT",
+        sets,
+        lead: &[],
+        parts: vec![
+            Part::new("R", n, "randomizer")
+                .detail("mixed into the hash of the message; derived from SK.prf"),
+            Part::group("SIG_FORS", "FORS signature of the message digest", fors)
+                .detail(format!("{k} trees of height {a}")),
+            Part::group(
+                "SIG_HT",
+                "hypertree signature of the FORS public key",
+                layers,
+            )
+            .detail(format!("{d} layers of trees of height {height}")),
+        ],
+    }
 }
 
 /// The format of elliptic curve points.
@@ -655,6 +801,7 @@ fn edwards(sets: &mut Vec<Set>) -> [Family; 4] {
                 key_kind: leak(format!("{name}-Key")),
                 format: ids[private],
             },
+            signature: None,
         });
     }
     let names = [
@@ -759,6 +906,7 @@ fn hash_based(sets: &mut Vec<Set>) -> [Family; 3] {
             public_kind: leak(format!("{name}-PublicKey")),
             public: format,
             private: Private::Undefined,
+            signature: None,
         });
     };
     public_only("HSS/LMS", "1.2.840.113549.1.9.16.3.17", hss);
@@ -875,6 +1023,50 @@ pub fn curve(oid: &str) -> Option<&'static str> {
         .map(|(name, ..)| *name)
 }
 
+/// What a named curve's points and SEC 1 private keys are called where
+/// the curve is not named beside them.
+#[derive(Debug)]
+pub struct CurveKinds {
+    pub curve: &'static str,
+    /// `P-256-ECPoint`.
+    pub point: &'static str,
+    /// `P-256-ECPrivateKey`: an ECPrivateKey inside PKCS#8, whose curve
+    /// is named in the AlgorithmIdentifier outside it.
+    pub private: &'static str,
+    /// `SEC1 EC private key on P-256`.
+    pub private_name: &'static str,
+}
+
+static CURVE_KINDS: LazyLock<Vec<CurveKinds>> = LazyLock::new(|| {
+    CURVES
+        .iter()
+        .map(|&(curve, ..)| CurveKinds {
+            curve,
+            point: leak(format!("{curve}-{EC_POINT}")),
+            private: leak(format!("{curve}-ECPrivateKey")),
+            private_name: leak(format!("SEC1 EC private key on {curve}")),
+        })
+        .collect()
+});
+
+/// The kinds of each curve whose points are understood.
+pub fn curve_kinds() -> &'static [CurveKinds] {
+    &CURVE_KINDS
+}
+
+/// What a signature value holds, by the signature algorithm: also for
+/// the pre-hash variants, whose signatures are the same (their arcs
+/// are those of the pure ones plus 15).
+pub fn signature_kind(oid: &str) -> Option<&'static str> {
+    let pure = || {
+        let arc: u32 = oid.strip_prefix(NIST)?.strip_prefix(".3.")?.parse().ok()?;
+        set_of(&format!("{NIST}.3.{}", arc.checked_sub(15)?)).filter(|_| (32..=46).contains(&arc))
+    };
+    set_of(oid)
+        .or_else(pure)
+        .and_then(|set| set.signature.map(|(kind, _)| kind))
+}
+
 /// Where a kind named in an ASN.1 schema is a key of this module: the
 /// format to read `len` bytes of it with, and its parameter set where
 /// the kind says which.
@@ -887,10 +1079,18 @@ pub fn site(kind: &str, len: usize) -> Option<(FormatId, Option<&'static str>)> 
     if kind == EC_POINT {
         return Some((EC, None));
     }
+    if let Some(kinds) = curve_kinds().iter().find(|k| k.point == kind) {
+        return Some((EC, Some(kinds.curve)));
+    }
     sets().iter().find_map(|set| {
         let found = |format: &FormatId| Some((*format, Some(set.name)));
         if kind == set.public_kind {
             return found(&set.public);
+        }
+        if let Some((signature, format)) = &set.signature
+            && kind == *signature
+        {
+            return found(format);
         }
         match &set.private {
             Private::Bare { kind: bare, format } if kind == *bare => found(format),
@@ -929,6 +1129,7 @@ pub fn formats() -> Vec<Key> {
 const LAYOUT_RULE: &str = "key.layout";
 const SET_RULE: &str = "key.set";
 const RANGE_RULE: &str = "key.range";
+const CURVE_RULE: &str = "key.curve";
 
 impl Key {
     /// The layout a document has: that of its length, while its parts
@@ -977,6 +1178,20 @@ impl Key {
             InterpChoice::Host(set) | InterpChoice::User(set) if self.0.knows(set) => Some(set),
             _ => None,
         }
+    }
+
+    /// The curve a public point is checked against: the one named by
+    /// what carries it, or the only one of its size.
+    fn curve(&self, doc: &Document, layout: &Layout) -> Option<&'static str> {
+        if !matches!(self.0.id, EC | FormatId("eddsa-pub")) {
+            return None;
+        }
+        let curve = match (self.named(doc), layout.sets.as_slice()) {
+            (Some(set), sets) if sets.contains(&set) => set,
+            (None, [only]) => only,
+            _ => return None,
+        };
+        curve::checked(curve).then_some(curve)
     }
 
     /// `ML-DSA-65 public key`.
@@ -1158,6 +1373,25 @@ impl Format for Key {
             if layout.sets.len() > 1 && self.named(doc).is_none() {
                 lines.push(("fits", layout.sets.join(", ")));
             }
+            let bytes = doc.content(id);
+            if let Some(curve) = self.curve(doc, layout) {
+                let on = curve::check(curve, bytes).is_some_and(|r| r.is_ok());
+                lines.push(("on curve", if on { "yes" } else { "no" }.to_string()));
+            } else if self.0.id == EC && layout.sets.len() > 1 {
+                // No curve named: those of this size the point lies on.
+                let on: Vec<&str> = layout
+                    .sets
+                    .iter()
+                    .copied()
+                    .filter(|c| curve::check(c, bytes).is_some_and(|r| r.is_ok()))
+                    .collect();
+                let text = if on.is_empty() {
+                    "none of them".to_string()
+                } else {
+                    on.join(", ")
+                };
+                lines.push(("on curve", text));
+            }
         }
         if let Some(parts) = self.parts(doc, id) {
             let width = parts
@@ -1280,6 +1514,11 @@ impl Format for Key {
                 ),
             );
         }
+        if let Some(curve) = self.curve(doc, layout)
+            && let Some(Err(problem)) = curve::check(curve, doc.content(*root))
+        {
+            warn(*root, CURVE_RULE, problem);
+        }
         let mut stack: Vec<(NodeId, &[Part])> = vec![(*root, &layout.parts)];
         while let Some((id, parts)) = stack.pop() {
             for (part, &child) in parts.iter().zip(&doc.node(id).children) {
@@ -1346,6 +1585,11 @@ mod tests {
         assert_eq!(sizes("mlkem-priv"), [64, 1632, 2400, 3168]);
         assert_eq!(sizes("slhdsa-pub"), [32, 48, 64]);
         assert_eq!(sizes("slhdsa-priv"), [64, 96, 128]);
+        assert_eq!(sizes("mldsa-sig"), [2420, 3309, 4627]);
+        assert_eq!(
+            sizes("slhdsa-sig"),
+            [7856, 17088, 16224, 35664, 29792, 49856]
+        );
     }
 
     /// Keys that are told by their length have a length of their own.
@@ -1372,6 +1616,22 @@ mod tests {
         assert_eq!(oid("SLH-DSA-SHAKE-192f"), "2.16.840.1.101.3.4.3.29");
         assert_eq!(oid("SLH-DSA-SHAKE-256f"), "2.16.840.1.101.3.4.3.31");
         assert_eq!(sets().len(), 25);
+        assert_eq!(
+            signature_kind("2.16.840.1.101.3.4.3.17"),
+            Some("ML-DSA-44-Signature")
+        );
+        // The pre-hash variants: HashML-DSA-87, HashSLH-DSA-SHAKE-256f.
+        assert_eq!(
+            signature_kind("2.16.840.1.101.3.4.3.34"),
+            Some("ML-DSA-87-Signature")
+        );
+        assert_eq!(
+            signature_kind("2.16.840.1.101.3.4.3.46"),
+            Some("SLH-DSA-SHAKE-256f-Signature")
+        );
+        assert_eq!(signature_kind("2.16.840.1.101.3.4.3.47"), None);
+        assert_eq!(signature_kind("2.16.840.1.101.3.4.3.2"), None);
+        assert_eq!(signature_kind("2.16.840.1.101.3.4.4.2"), None);
     }
 
     #[test]
