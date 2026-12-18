@@ -1,5 +1,5 @@
 Offset|Length|LenByte|
-======+======+=======+==========================================================================================
+======+======+=======+===========================================================================================
      4|   235|      2|   tbsCertificate SEQUENCE :
      7|     3|      1|      version [0] :
      9|     1|      1|         version INTEGER : '02' (v3)
@@ -24,10 +24,11 @@ Offset|Length|LenByte|
    127|    19|      1|         algorithm SEQUENCE : (id-ecPublicKey)
    129|     7|      1|            algorithm OBJECT IDENTIFIER : 'id-ecPublicKey (1.2.840.10045.2.1)'
    138|     8|      1|            parameters OBJECT IDENTIFIER : 'prime256v1 (1.2.840.10045.3.1.7)'
-   148|    66|      1|         subjectPublicKey BIT STRING :
-      |      |       |            Unused bits: 0 : 041b7e4f4e497defca7af60af5c26ee6bd2522b967eb7b5
-      |      |       |            aac7bae6f4755cfbcbd1bde5a908e40a53d1fef6ed741d748aed04516111daaa
-      |      |       |            ce85057c0da1c9b6f75
+   148|    66|      1|         subjectPublicKey BIT STRING : (unused bits: 0)
+   151|    65|      0|            P-256 public point :
+   151|     1|      0|               form bytes : 'uncompressed'
+   152|    32|      0|               X bytes : '1b7e4f4e497defca7af60af5c26ee6bd2522b967eb7b5aac7bae6f4755cfbcbd'
+   184|    32|      0|               Y bytes : '1bde5a908e40a53d1fef6ed741d748aed04516111daaace85057c0da1c9b6f75'
    216|    24|      1|      extensions [3] :
    218|    22|      1|         extensions SEQUENCE :
    220|    20|      1|            Extension SEQUENCE : (subjectAltName)
