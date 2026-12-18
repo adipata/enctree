@@ -4,6 +4,7 @@
 pub mod ber;
 #[cfg(feature = "cbor")]
 pub mod cbor;
+pub mod curve;
 #[cfg(feature = "jose")]
 pub mod jose_compact;
 #[cfg(feature = "json")]

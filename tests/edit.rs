@@ -15,6 +15,10 @@ const BER_CMS: &[u8] = include_bytes!("data/signed-ber.p7m");
 const HEXDUMP: &[u8] = include_bytes!("data/leaf.hexdump");
 const CERT_HEX: &[u8] = include_bytes!("data/cert.hex");
 const LEAF_B64URL: &[u8] = include_bytes!("data/leaf.b64url");
+/// The curve of the point inside is named two documents up.
+const EC_PKCS8: &[u8] = include_bytes!("data/ec-p256-pkcs8.pem");
+/// A key and a signature with parts.
+const MLDSA_CERT: &[u8] = include_bytes!("data/mldsa44-root.pem");
 
 struct Fixture {
     registry: Registry,
@@ -703,14 +707,16 @@ proptest! {
     /// everything gives the original bytes; redoing gives the edits back.
     #[test]
     fn edits_stay_consistent_and_undo_is_exact(
-        source in 0usize..3,
+        source in 0usize..5,
         ops in prop::collection::vec(
             (any::<usize>(), any::<u8>(), prop::collection::vec(any::<u8>(), 0..140)),
             1..12,
         ),
     ) {
         let f = Fixture::new();
-        let original = [CERT, BUNDLE, BER_CMS][source];
+        let original = [CERT, BUNDLE, BER_CMS, EC_PKCS8, MLDSA_CERT][source];
+        // Text, whose nodes are compared after reading it again.
+        let pem = matches!(source, 1 | 3 | 4);
         let mut doc = f.open(original);
         let editor = f.editor();
         let mut history = History::default();
@@ -727,7 +733,7 @@ proptest! {
                 prop_assert_eq!(f.registry.encode(&fresh), doc.buffer.clone());
                 // The tree and the buffer agree: encoding the tree gives the buffer.
                 prop_assert_eq!(f.registry.encode(&doc), doc.buffer.clone());
-                if source != 1 {
+                if !pem {
                     let top = |d: &Document| -> Vec<_> {
                         d.tree_order()
                             .into_iter()
@@ -749,4 +755,81 @@ proptest! {
         while history.redo(&editor, &mut doc).unwrap().is_some() {}
         prop_assert_eq!(doc.buffer, edited);
     }
+}
+
+/// Applies the operations, then undoes them all: the bytes are back.
+fn undo_all(f: &Fixture, original: &[u8], ops: &[EditOp]) {
+    let mut doc = f.open(original);
+    let editor = f.editor();
+    let mut history = History::default();
+    for op in ops {
+        history.record(editor.apply(&mut doc, op).unwrap().inverse);
+    }
+    while history.undo(&editor, &mut doc).unwrap().is_some() {}
+    assert_eq!(doc.buffer, original);
+}
+
+/// A document nested in an OCTET STRING that an edit emptied is gone
+/// once the bytes around it are read again; undoing the edit puts it
+/// back before adding to it.
+#[test]
+fn undo_puts_back_an_emptied_nested_document() {
+    let f = Fixture::new();
+    undo_all(
+        &f,
+        CERT,
+        &[
+            // In the value of the subjectAltName extension: a NULL, and
+            // an OCTET STRING that holds a NULL, read as a document.
+            EditOp::Insert {
+                parent: vec![0, 0, 7, 0, 3, 1],
+                index: 0,
+                bytes: vec![0x05, 0x00, 0x04, 0x02, 0x05, 0x00],
+            },
+            // The NULL inside: the OCTET STRING is left empty.
+            EditOp::Delete {
+                parent: vec![0, 0, 7, 0, 3, 1, 1],
+                index: 0,
+                count: 1,
+            },
+            // A change that has the certificate read again.
+            EditOp::Insert {
+                parent: vec![0],
+                index: 0,
+                bytes: vec![0x02, 0x01, 0x07],
+            },
+        ],
+    );
+}
+
+/// A damaged certificate put back by an undo is read as one once its
+/// PEM block names it, and the keys in it are documents again.
+#[test]
+fn undo_reads_nested_keys_again_where_the_host_names_the_layer() {
+    let f = Fixture::new();
+    undo_all(
+        &f,
+        MLDSA_CERT,
+        &[
+            // An INTEGER in the issuer: the certificate no longer looks
+            // like one, but the PEM label says it is.
+            EditOp::Insert {
+                parent: vec![0, 0, 0, 3],
+                index: 0,
+                bytes: vec![0x02, 0x01, 0x07],
+            },
+            // Inside the public key.
+            EditOp::Insert {
+                parent: vec![0, 0, 0, 6, 1],
+                index: 0,
+                bytes: vec![0x05, 0x00],
+            },
+            // The whole certificate, out and back by undo.
+            EditOp::Delete {
+                parent: vec![0],
+                index: 0,
+                count: 1,
+            },
+        ],
+    );
 }

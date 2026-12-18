@@ -118,6 +118,12 @@ struct Restore {
     /// was read. Decoding the bytes again would only guess, and positions
     /// recorded for undo depend on the tree being as it was.
     embeds: HashMap<TreePath, Reading>,
+    /// How the node whose children change carried a nested document,
+    /// where the change is at the top of that document. A document that
+    /// an edit emptied is not there when its bytes are read again (no
+    /// bytes decode to nothing), so an undo puts it back before adding
+    /// to it.
+    host: Option<Reading>,
 }
 
 /// How the content of a node was read as a nested document: through which
@@ -588,6 +594,22 @@ impl Editor<'_> {
         }
     }
 
+    /// Gives the node at `parent` back the nested document it carried,
+    /// where it has none now: an emptied one, lost when the bytes around
+    /// it were read again.
+    fn restore_host(&self, doc: &mut Document, parent: &[usize], reading: &Reading) {
+        let Some(path) = node_at(doc, parent) else {
+            return;
+        };
+        let bare = doc
+            .resolve(&path)
+            .is_some_and(|(_, n)| n.embedded.is_none() && n.children.is_empty());
+        if bare {
+            let wanted = HashMap::from([(parent.to_vec(), reading.clone())]);
+            self.reconcile(doc, vec![parent.to_vec()], &wanted);
+        }
+    }
+
     fn run(
         &self,
         doc: &mut Document,
@@ -703,6 +725,15 @@ impl Editor<'_> {
         bytes: &[u8],
         restore: Option<&Restore>,
     ) -> Result<Applied, String> {
+        if let Some(Restore {
+            host: Some(reading),
+            ..
+        }) = restore
+        {
+            self.restore_host(doc, parent, reading);
+        }
+        let host =
+            node_at(doc, parent).and_then(|path| doc.resolve(&path).and_then(|(_, n)| reading(n)));
         let child = |i: usize| parent.iter().copied().chain([i]).collect::<TreePath>();
         if let Some((host, roots, whole)) = self.whole_layer(doc, parent, index, count, bytes)? {
             let mut applied = self.splice(doc, &host, 0, roots, &whole, restore)?;
@@ -866,7 +897,11 @@ impl Editor<'_> {
         Ok(Applied {
             inverse: Undo {
                 op,
-                restore: Restore { headers, embeds },
+                restore: Restore {
+                    headers,
+                    embeds,
+                    host,
+                },
             },
             select,
         })
@@ -968,6 +1003,7 @@ impl Editor<'_> {
                 restore: Restore {
                     headers,
                     embeds: HashMap::new(),
+                    host: None,
                 },
             },
             select: Some(now_at),
@@ -992,6 +1028,7 @@ impl Editor<'_> {
             if expand {
                 self.registry.expand_missing(layer, self.opts, depth);
             }
+
             if depth == 0 {
                 break;
             }
@@ -1016,9 +1053,39 @@ impl Editor<'_> {
                 set_content(format, outer, host, &content);
             }
         }
+        // Refreshing a layer tells the documents nested in it what they
+        // are, and that can change what they are read as after their own
+        // nested documents were brought in line with them: a document
+        // that was emptied is read for what it looks like until its host
+        // names it again, and a change beside a key can make what holds
+        // it look like nothing, or like something again. So every layer,
+        // outermost first, is brought in line once more, as reading the
+        // bytes afresh would.
+        self.resync_all(doc, 0, expand);
         doc.dirty = doc.buffer != doc.source.bytes;
         if !doc.dirty {
             clear_modified(doc);
+        }
+    }
+}
+
+impl Editor<'_> {
+    /// Brings the nested documents of a layer, and of every layer in it,
+    /// in line with what each is read as.
+    fn resync_all(&self, layer: &mut Document, depth: usize, expand: bool) {
+        self.registry.resync(layer, self.opts, depth);
+        if expand {
+            self.registry.expand_missing(layer, self.opts, depth);
+        }
+        let hosts: Vec<NodeId> = layer
+            .live()
+            .filter(|(_, n)| n.embedded.is_some())
+            .map(|(id, _)| id)
+            .collect();
+        for host in hosts {
+            if let Some(embedded) = &mut layer.nodes[host].embedded {
+                self.resync_all(&mut embedded.doc, depth + 1, expand);
+            }
         }
     }
 }

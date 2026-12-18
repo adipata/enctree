@@ -96,7 +96,7 @@ pub fn signature(oid: &str) -> Option<&'static str> {
         "1.2.840.10040.4.3" | "2.16.840.1.101.3.4.3.1" | "2.16.840.1.101.3.4.3.2" => {
             Some("Dss-Sig-Value")
         }
-        _ => None,
+        _ => crate::format::key::signature_kind(oid),
     }
 }
 

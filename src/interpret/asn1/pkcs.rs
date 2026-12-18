@@ -134,15 +134,13 @@ pub fn define(s: &mut Schema) {
             field("encryptedData", OCTET_STRING),
         ]),
     );
-    s.define(
-        "ECPrivateKey",
-        seq([
-            field("version", named(INTEGER, &[(1, "ecPrivkeyVer1")])),
-            field("privateKey", OCTET_STRING),
-            field("parameters", explicit(0, ref_("ECParameters"))).optional(),
-            field("publicKey", explicit(1, bits_of(ref_(key::EC_POINT)))).optional(),
-        ]),
-    );
+    s.define("ECPrivateKey", ec_private_key(key::EC_POINT));
+    // Inside PKCS#8 the curve is named outside the ECPrivateKey, which
+    // is then read as that of the curve, so that its point is too.
+    for kinds in key::curve_kinds() {
+        s.define(kinds.point, OCTET_STRING);
+        s.define(kinds.private, ec_private_key(kinds.point));
+    }
     s.define(
         "ECParameters",
         choice([
@@ -198,4 +196,14 @@ pub fn define(s: &mut Schema) {
             field("prf", ref_("AlgorithmIdentifier")).default("hmacWithSHA1"),
         ]),
     );
+}
+
+/// RFC 5915: an ECPrivateKey whose public key is a point of this kind.
+fn ec_private_key(point: &'static str) -> Ty {
+    seq([
+        field("version", named(INTEGER, &[(1, "ecPrivkeyVer1")])),
+        field("privateKey", OCTET_STRING),
+        field("parameters", explicit(0, ref_("ECParameters"))).optional(),
+        field("publicKey", explicit(1, bits_of(ref_(point)))).optional(),
+    ])
 }

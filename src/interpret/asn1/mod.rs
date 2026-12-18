@@ -191,10 +191,20 @@ impl Interpreter for Asn1 {
 
     /// Any type of the schema can be asked for by name.
     fn kind(&self, id: &str) -> Option<Kind> {
+        let on_curve = || {
+            let kinds = crate::format::key::curve_kinds()
+                .iter()
+                .find(|k| k.private == id)?;
+            Some(Kind {
+                id: kinds.private,
+                name: kinds.private_name,
+            })
+        };
         KINDS
             .iter()
             .copied()
             .find(|k| k.id == id)
+            .or_else(on_curve)
             .or_else(|| schema().get(id).map(|(name, _)| Kind { id: name, name }))
     }
 
@@ -292,7 +302,7 @@ impl Interpreter for Asn1 {
                     None => Hint {
                         node,
                         format: FormatId("ber"),
-                        kind: Some(kind),
+                        kind: Some(on_curve(doc, node, kind)),
                     },
                 }
             }));
@@ -321,6 +331,22 @@ fn curve_near(doc: &Document, point: NodeId) -> Option<&'static str> {
             named(child).or_else(|| doc.node(child).children.iter().find_map(|&c| named(c)))
         })
     })
+}
+
+/// What an ECPrivateKey is read as where the curve is named beside it,
+/// in the AlgorithmIdentifier of a PKCS#8 structure: the ECPrivateKey
+/// of that curve, whose point is named after it.
+fn on_curve(doc: &Document, node: NodeId, kind: &'static str) -> &'static str {
+    if kind != "ECPrivateKey" {
+        return kind;
+    }
+    curve_near(doc, node)
+        .and_then(|curve| {
+            crate::format::key::curve_kinds()
+                .iter()
+                .find(|k| k.curve == curve)
+        })
+        .map_or(kind, |kinds| kinds.private)
 }
 
 /// The child of a node that the matcher gave a name.

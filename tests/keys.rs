@@ -34,6 +34,7 @@ const X25519_PKCS8: &[u8] = include_bytes!("data/x25519-pkcs8.pem");
 const HSS_PUB: &[u8] = include_bytes!("data/hss-lms-pub.pem");
 const XMSS_PUB: &[u8] = include_bytes!("data/xmss-pub.pem");
 const XMSSMT_PUB: &[u8] = include_bytes!("data/xmssmt-pub.pem");
+const MLDSA_CERT: &[u8] = include_bytes!("data/mldsa44-root.pem");
 
 struct Fixture {
     registry: Registry,
@@ -90,6 +91,18 @@ impl Fixture {
             }
         });
         out
+    }
+
+    /// What Details shows about the first key in a document.
+    fn details(&self, doc: &Document) -> Vec<(&'static str, String)> {
+        let mut out = None;
+        doc.walk(|path, layer, node| {
+            let format = self.registry.format(layer.format).unwrap();
+            if out.is_none() && format.exacting() && node.parent.is_none() {
+                out = Some(format.header_details(layer, path.id));
+            }
+        });
+        out.unwrap_or_default()
     }
 
     /// Every diagnostic: rule and message.
@@ -510,10 +523,22 @@ fn an_elliptic_curve_point_is_a_form_and_coordinates() {
     // In a certificate, on another curve.
     assert_eq!(f.keys(&f.open(P384_CERT))[0], " P-384 public point 97");
     // The public key a SEC 1 private key carries. Inside PKCS#8 the
-    // curve is named outside the structure that holds the point, so
-    // only its size is known.
+    // curve is named outside the ECPrivateKey that holds the point,
+    // which is read as that of the curve.
     assert_eq!(f.keys(&f.open(EC_SEC1))[0], " P-256 public point 65");
-    assert_eq!(f.keys(&f.open(EC_PKCS8))[0], " EC public point 65");
+    assert_eq!(f.keys(&f.open(EC_PKCS8))[0], " P-256 public point 65");
+    let mut kinds = Vec::new();
+    f.open(EC_PKCS8).walk(|_, layer, node| {
+        if node.parent.is_none() {
+            for (_, kind) in &layer.interp.active {
+                kinds.push(f.registry.kind_name(layer.format, kind).unwrap_or(kind));
+            }
+        }
+    });
+    assert_eq!(
+        kinds,
+        ["PKCS#8 private key", "SEC1 EC private key on P-256"]
+    );
     for sample in [EC_PUB, EC_COMPRESSED, P384_CERT, EC_SEC1, EC_PKCS8] {
         assert_eq!(f.problems(&f.open(sample)), []);
     }
@@ -720,4 +745,266 @@ fn a_key_follows_the_algorithm_named_for_it() {
     assert_eq!(f.keys(&doc).len(), 6);
     assert_eq!(f.keys(&doc)[0], " HSS/LMS public key 60");
     assert!(doc.buffer == HSS_PUB);
+}
+
+/// A SubjectPublicKeyInfo for id-ecPublicKey on a curve.
+fn ec_spki(curve: &[u8], point: &[u8]) -> Vec<u8> {
+    let algorithm = [
+        &[0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01][..],
+        curve,
+    ]
+    .concat();
+    let algorithm = [&[0x30, algorithm.len() as u8][..], &algorithm].concat();
+    let bits = [&[0x03, point.len() as u8 + 1, 0][..], point].concat();
+    let body = [algorithm, bits].concat();
+    [&[0x30, body.len() as u8][..], &body].concat()
+}
+
+const P256: [u8; 10] = [0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+
+/// The uncompressed point of EC_PUB.
+fn ec_pub_point(f: &Fixture) -> Vec<u8> {
+    let doc = f.open(EC_PUB);
+    let mut point = None;
+    doc.walk(|path, layer, node| {
+        if layer.format == FormatId("ec-point") && node.parent.is_none() {
+            point = Some(layer.content(path.id).to_vec());
+        }
+    });
+    point.unwrap()
+}
+
+#[test]
+fn a_point_is_checked_against_its_curve() {
+    let f = Fixture::new();
+    let on = |doc: &Document| {
+        f.details(doc)
+            .into_iter()
+            .find(|(name, _)| *name == "on curve")
+            .map(|(_, value)| value)
+    };
+    for sample in [
+        EC_PUB,
+        EC_COMPRESSED,
+        P384_CERT,
+        EC_SEC1,
+        EC_PKCS8,
+        ED25519_CERT,
+        ED448_PUB,
+    ] {
+        assert_eq!(on(&f.open(sample)).as_deref(), Some("yes"));
+    }
+    // X25519 accepts every u: there is nothing to check.
+    assert_eq!(on(&f.open(X25519_PUB)), None);
+
+    // Y changed: the point is off the curve.
+    let mut point = ec_pub_point(&f);
+    point[64] ^= 1;
+    let doc = f.open(&ec_spki(&P256, &point));
+    assert_eq!(on(&doc).as_deref(), Some("no"));
+    assert_eq!(
+        f.problems(&doc),
+        [(
+            "key.curve",
+            "the point is not on P-256: Y² ≠ X³ − 3X + b modulo p".to_string()
+        )]
+    );
+    // An X with no Y: compressed, half of all X are not on the curve.
+    let off = (0u8..)
+        .map(|last| {
+            let mut point = ec_pub_point(&f)[..33].to_vec();
+            point[0] = 2;
+            point[32] = last;
+            point
+        })
+        .find(|point| !f.problems(&f.open(&ec_spki(&P256, point))).is_empty())
+        .unwrap();
+    assert_eq!(
+        f.problems(&f.open(&ec_spki(&P256, &off))),
+        [(
+            "key.curve",
+            "no point of P-256 has this X: X³ − 3X + b is not a square modulo p".to_string()
+        )]
+    );
+    // Hybrid, with the wrong parity of Y.
+    let mut hybrid = ec_pub_point(&f);
+    hybrid[0] = if hybrid[64] & 1 == 0 { 7 } else { 6 };
+    let problems = f.problems(&f.open(&ec_spki(&P256, &hybrid)));
+    assert_eq!(problems.len(), 1);
+    assert!(
+        problems[0].1.starts_with("the form says Y is "),
+        "{problems:?}"
+    );
+
+    // Ed25519: Y = 2 has no X.
+    let spki = [
+        &[
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ][..],
+        &[[2u8].as_slice(), &[0u8; 31]].concat(),
+    ]
+    .concat();
+    let doc = f.open(&spki);
+    assert_eq!(on(&doc).as_deref(), Some("no"));
+    assert_eq!(
+        f.problems(&doc),
+        [("key.curve", "no point of Ed25519 has this Y".to_string())]
+    );
+}
+
+/// Where no curve is named, Details says which of those of its size
+/// the point lies on.
+#[test]
+fn an_unnamed_point_shows_the_curves_it_lies_on() {
+    let f = Fixture::new();
+    let doc = f.open_as(&ec_pub_point(&f), "ec-point");
+    assert_eq!(f.keys(&doc)[0], " EC public point 65");
+    let details = f.details(&doc);
+    let get = |name: &str| details.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+    assert_eq!(get("fits"), "P-256, secp256k1, brainpoolP256r1");
+    assert_eq!(get("on curve"), "P-256");
+    assert_eq!(f.problems(&doc), []);
+}
+
+#[test]
+fn an_ml_dsa_signature_shows_its_parts() {
+    let f = Fixture::new();
+    let doc = f.open(MLDSA_CERT);
+    let keys = f.keys(&doc);
+    // The public key, then the signature.
+    assert_eq!(keys[0], " ML-DSA-44 public key 1312");
+    assert_eq!(
+        keys[3..],
+        lines(&[
+            " ML-DSA-44 signature 2420",
+            "c_tilde bytes 32",
+            "z bytes 2304",
+            "h bytes 84",
+        ])
+    );
+    let (name, hints) = f.meanings(&doc).pop().unwrap();
+    assert_eq!(name, "h");
+    let count: usize = hints.split(' ').next().unwrap().parse().unwrap();
+    assert!(count <= 80, "{hints}");
+    assert_eq!(f.problems(&doc), []);
+    // The sizes of the other parameter sets.
+    for (arc, len, parts) in [
+        (
+            18u8,
+            3309,
+            ["c_tilde bytes 48", "z bytes 3200", "h bytes 61"],
+        ),
+        (19, 4627, ["c_tilde bytes 64", "z bytes 4480", "h bytes 83"]),
+        // HashML-DSA-65 with SHA-512: as ML-DSA-65.
+        (33, 3309, ["c_tilde bytes 48", "z bytes 3200", "h bytes 61"]),
+    ] {
+        let doc = f.open(&signed(arc, &noise(len)));
+        assert_eq!(f.keys(&doc)[1..], parts, "{arc}");
+    }
+}
+
+#[test]
+fn an_slh_dsa_signature_is_r_fors_and_the_hypertree() {
+    let f = Fixture::new();
+    // SLH-DSA-SHA2-128s: 14 FORS trees of height 12, 7 layers of
+    // height 9.
+    let doc = f.open(&signed(20, &noise(7856)));
+    let keys = f.keys(&doc);
+    assert_eq!(keys[0], " SLH-DSA-SHA2-128s signature 7856");
+    assert_eq!(
+        keys[1..6],
+        lines(&[
+            "R bytes 16",
+            "SIG_FORS parts 2912",
+            "tree 0 parts 208",
+            "sk bytes 16",
+            "auth bytes 192",
+        ])
+    );
+    let at = keys.iter().position(|k| k == "SIG_HT parts 4928").unwrap();
+    assert_eq!(
+        keys[at + 1..at + 4],
+        lines(&["layer 0 parts 704", "WOTS+ bytes 560", "auth bytes 144"])
+    );
+    assert_eq!(keys.len(), 1 + 1 + 1 + 14 * 3 + 1 + 7 * 3);
+    // The other sizes, by OID arc: SHAKE-256f, and a pre-hash variant
+    // of SHA2-192f.
+    for (arc, len, name) in [
+        (31u8, 49856, " SLH-DSA-SHAKE-256f signature 49856"),
+        (38, 35664, " SLH-DSA-SHA2-192f signature 35664"),
+        (21, 17088, " SLH-DSA-SHA2-128f signature 17088"),
+        (22, 16224, " SLH-DSA-SHA2-192s signature 16224"),
+        (24, 29792, " SLH-DSA-SHA2-256s signature 29792"),
+    ] {
+        let doc = f.open(&signed(arc, &noise(len)));
+        assert_eq!(f.keys(&doc)[0], name);
+        assert_eq!(f.problems(&doc), []);
+    }
+    // A signature of the size of another parameter set.
+    let doc = f.open(&signed(20, &noise(17088)));
+    assert_eq!(f.keys(&doc)[0], " SLH-DSA signature 17088");
+    assert_eq!(
+        f.problems(&doc),
+        [(
+            "key.set",
+            "named SLH-DSA-SHA2-128s by what carries it, whose signature is 7856 bytes; \
+             17088 bytes is the size of an SLH-DSA signature"
+                .to_string()
+        )]
+    );
+}
+
+/// CMS SignedData with one SignerInfo, whose algorithm is under
+/// 2.16.840.1.101.3.4.3 and whose signature is these bytes.
+fn signed(arc: u8, signature: &[u8]) -> Vec<u8> {
+    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match content.len() {
+            n @ 0..128 => out.push(n as u8),
+            n @ 128..256 => out.extend([0x81, n as u8]),
+            n @ 256..65536 => out.extend([0x82, (n >> 8) as u8, n as u8]),
+            n => out.extend([0x83, (n >> 16) as u8, (n >> 8) as u8, n as u8]),
+        }
+        out.extend_from_slice(content);
+        out
+    }
+    let algorithm = tlv(
+        0x30,
+        &tlv(0x06, &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, arc]),
+    );
+    let sha512 = tlv(
+        0x30,
+        &tlv(
+            0x06,
+            &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03],
+        ),
+    );
+    // version 3, a subjectKeyIdentifier, the digest, the algorithm.
+    let signer = [
+        tlv(0x02, &[3]),
+        tlv(0x80, &[1; 20]),
+        sha512.clone(),
+        algorithm,
+        tlv(0x04, signature),
+    ]
+    .concat();
+    let id_data = tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x01],
+    );
+    let signed_data = [
+        tlv(0x02, &[3]),
+        tlv(0x31, &sha512),
+        tlv(0x30, &id_data),
+        tlv(0x31, &tlv(0x30, &signer)),
+    ]
+    .concat();
+    let id_signed_data = tlv(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x02],
+    );
+    tlv(
+        0x30,
+        &[id_signed_data, tlv(0xa0, &tlv(0x30, &signed_data))].concat(),
+    )
 }

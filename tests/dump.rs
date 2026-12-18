@@ -36,11 +36,13 @@ fn a_node_of_a_certificate_is_a_table_of_its_subtree() {
     );
     has("    73|    13|      1|         notBefore UTCTime : '2026-11-30 13:46:58 UTC'");
     has("   231|     9|      1|                     dNSName [2] : 'localhost'");
-    // A long value is wrapped under its node, without numbers.
+    // The key is a document of its own, the point, whose parts have no
+    // header: their offsets go on from the BIT STRING.
+    has("   148|    66|      1|         subjectPublicKey BIT STRING : (unused bits: 0)");
+    has("   151|    65|      0|            P-256 public point :");
     has(
-        "      |      |       |            Unused bits: 0 : 041b7e4f4e497defca7af60af5c26ee6bd2522b967eb7b5",
+        "   184|    32|      0|               Y bytes : '1bde5a908e40a53d1fef6ed741d748aed04516111daaace85057c0da1c9b6f75'",
     );
-    has("      |      |       |            ce85057c0da1c9b6f75");
     assert!(text.lines().all(|l| l == l.trim_end()));
 
     // The whole certificate holds the same lines, one level deeper.
@@ -112,7 +114,7 @@ fn w_writes_the_dump_of_the_selected_node() {
     let at = picker
         .items
         .iter()
-        .position(|i| i.label == "A text dump of the node and what is under it (35 lines)")
+        .position(|i| i.label == "A text dump of the node and what is under it (36 lines)")
         .expect("the text dump is offered");
     for _ in 0..at {
         key(&mut app, KeyCode::Down);

@@ -81,7 +81,10 @@ pub fn define(s: &mut Schema) {
             field("digestAlgorithm", ref_("AlgorithmIdentifier")),
             field("signedAttrs", implicit(0, set_of(ref_("Attribute")))).optional(),
             field("signatureAlgorithm", ref_("AlgorithmIdentifier")),
-            field("signature", OCTET_STRING),
+            field(
+                "signature",
+                octets(open("signatureAlgorithm", super::x509::signature)),
+            ),
             field("unsignedAttrs", implicit(1, set_of(ref_("Attribute")))).optional(),
         ]),
     );
