@@ -1,7 +1,10 @@
 //! Signing a changed certificate, request or CRL again (`s`).
 #![cfg(all(feature = "sign", feature = "pem"))]
 
+use std::rc::Rc;
+
 use enctree::core::{Document, Source};
+use enctree::crypto::{Alg, Key, Signer, Verifier};
 use enctree::format::DecodeOpts;
 use enctree::interpret::SIGNATURE_RULE;
 use enctree::registry::Registry;
@@ -347,5 +350,69 @@ fn nothing_to_sign_says_so() {
         s.status().contains("nothing here is a certificate"),
         "{}",
         s.status()
+    );
+}
+
+/// A signing service: here a PKCS#8 key under another name, as a token
+/// or a PKI would hold it.
+struct Token(Box<dyn Signer>);
+
+impl Signer for Token {
+    fn name(&self) -> &str {
+        "the key on the token"
+    }
+    fn public_key(&self) -> Option<Key> {
+        self.0.public_key()
+    }
+    fn supports(&self, alg: &Alg) -> bool {
+        self.0.supports(alg)
+    }
+    fn sign(&self, alg: &Alg, message: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.sign(alg, message)
+    }
+}
+
+/// A verification service that is down.
+struct Unreachable;
+
+impl Verifier for Unreachable {
+    fn name(&self) -> &str {
+        "an unreachable service"
+    }
+    fn supports(&self, _: &Alg, _: &Key) -> bool {
+        true
+    }
+    fn verify(&self, _: &Alg, _: &Key, _: &[u8], _: &[u8]) -> Result<bool, String> {
+        Err("the verification service did not answer".to_string())
+    }
+}
+
+#[test]
+fn signing_and_verifying_go_through_the_services_given() {
+    let registry = Registry::builtin();
+    let key = open(&registry, ED25519_KEY);
+    let (mut found, _) = enctree::sign::signers(&key, "key.pem");
+    let token = Token(found.remove(0));
+    let mut s = Screen::with(|r| vec![open(r, ED25519)]);
+    s.app.signers.push(Rc::new(token));
+    change(&mut s);
+    s.char('s');
+    assert!(
+        picker(&s)[0].starts_with(
+            "✓ Sign signature over tbsCertificate (id-Ed25519) with the key on the token"
+        ),
+        "{:#?}",
+        picker(&s)
+    );
+    s.pick("✓ Sign");
+    verifies(&mut s, "self-signed");
+
+    // Checks go to the verifier the program is given.
+    s.app.verifier = Box::new(Unreachable);
+    s.char('V');
+    assert!(
+        picker(&s)[0].contains("the verification service did not answer"),
+        "{:#?}",
+        picker(&s)
     );
 }

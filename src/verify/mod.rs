@@ -9,7 +9,8 @@
 //! keys of the other documents. Nothing here judges whether a key is to
 //! be trusted.
 
-pub(crate) mod crypto;
+use crate::crypto::software::{self, Software};
+pub use crate::crypto::{Alg, Curve, Hash, Key, Verifier};
 
 use crate::core::{Document, Header, JsonKind, NodeId, Value, Verification};
 use crate::format::DecodeOpts;
@@ -18,91 +19,6 @@ use crate::interpret::{SIGNATURE_RULE, asn1, cose, jose, signed_digest};
 use crate::registry::Registry;
 use crate::wrap::Transform;
 use crate::wrap::base64::{Base64, Base64Url};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hash {
-    Sha1,
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
-impl Hash {
-    fn len(self) -> usize {
-        match self {
-            Hash::Sha1 => 20,
-            Hash::Sha256 => 32,
-            Hash::Sha384 => 48,
-            Hash::Sha512 => 64,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Curve {
-    P256,
-    P384,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Alg {
-    RsaPkcs1(Hash),
-    RsaPss {
-        hash: Hash,
-        salt: usize,
-    },
-    /// `der`: the signature is an ECDSA-Sig-Value, as in X.509; otherwise
-    /// r and s side by side, as in COSE and JOSE.
-    Ecdsa {
-        hash: Hash,
-        der: bool,
-    },
-    Ed25519,
-    /// The tag is the first `tag_len` bytes of the HMAC.
-    Hmac {
-        hash: Hash,
-        tag_len: usize,
-    },
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub enum Key {
-    Rsa {
-        n: Vec<u8>,
-        e: Vec<u8>,
-    },
-    /// The point in uncompressed SEC1 form.
-    Ec {
-        curve: Curve,
-        point: Vec<u8>,
-    },
-    Ed25519(Vec<u8>),
-    Secret(Vec<u8>),
-}
-
-// Keys can be secret: their bytes stay out of logs and panics.
-impl std::fmt::Debug for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Key::Rsa { .. } => "Key::Rsa",
-            Key::Ec { .. } => "Key::Ec",
-            Key::Ed25519(_) => "Key::Ed25519",
-            Key::Secret(_) => "Key::Secret",
-        })
-    }
-}
-
-impl Key {
-    pub(crate) fn fits(&self, alg: &Alg) -> bool {
-        matches!(
-            (alg, self),
-            (Alg::RsaPkcs1(_) | Alg::RsaPss { .. }, Key::Rsa { .. })
-                | (Alg::Ecdsa { .. }, Key::Ec { .. })
-                | (Alg::Ed25519, Key::Ed25519(_))
-                | (Alg::Hmac { .. }, Key::Secret(_))
-        )
-    }
-}
 
 /// A key and where it comes from.
 #[derive(Debug, Clone)]
@@ -978,15 +894,14 @@ pub fn targets(doc: &Document) -> Vec<Target> {
     found
 }
 
-use crypto::check;
-
 /// Whether the digest a CMS signer vouches for is that of the content.
 fn digest_matches(digest: &(Hash, Vec<u8>, Vec<u8>)) -> bool {
-    crypto::digest(digest.0, &digest.2) == digest.1
+    software::digest(digest.0, &digest.2) == digest.1
 }
 
-/// Checks one target against the keys it names and then `others`.
-pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
+/// Checks one target against the keys it names and then `others`,
+/// with a verifier.
+pub fn check_target(verifier: &dyn Verifier, target: &Target, others: &[Candidate]) -> Outcome {
     let outcome = |ok, message: String| Outcome {
         hosts: target.hosts.clone(),
         node: target.node,
@@ -1016,10 +931,10 @@ pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
     let mut unusable = None;
     let mut expected_tried = 0;
     for (candidate, is_expected) in expected.map(|c| (c, true)).chain(rest.map(|c| (c, false))) {
-        if !candidate.key.fits(alg) {
+        if !candidate.key.fits(alg) || !verifier.supports(alg, &candidate.key) {
             continue;
         }
-        match check(alg, &candidate.key, &target.message, &target.signature) {
+        match verifier.verify(alg, &candidate.key, &target.message, &target.signature) {
             Ok(true) => {
                 let from = &candidate.from;
                 return match &target.digest {
@@ -1076,15 +991,26 @@ pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
 }
 
 /// Verifies everything in `doc` that can be verified, with the keys in
-/// the document itself and in `others` (each with the name of its file).
+/// the document itself and in `others` (each with the name of its file),
+/// in process.
 pub fn verify(doc: &Document, name: &str, others: &[(String, &Document)]) -> Vec<Outcome> {
+    verify_with(&Software, doc, name, others)
+}
+
+/// [`verify`] with the checks made by `verifier`.
+pub fn verify_with(
+    verifier: &dyn Verifier,
+    doc: &Document,
+    name: &str,
+    others: &[(String, &Document)],
+) -> Vec<Outcome> {
     let mut candidates = keys(doc, name);
     for (other_name, other) in others {
         candidates.extend(keys(other, other_name));
     }
     targets(doc)
         .iter()
-        .map(|target| check_target(target, &candidates))
+        .map(|target| check_target(verifier, target, &candidates))
         .collect()
 }
 

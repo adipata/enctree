@@ -9,6 +9,9 @@ use super::editing::PickAction;
 use super::editing::{Input, Purpose};
 
 #[cfg(feature = "sign")]
+use std::rc::Rc;
+
+#[cfg(feature = "sign")]
 use crate::{
     core::{Document, NodePath},
     edit::{self, EditOp},
@@ -17,11 +20,12 @@ use crate::{
 };
 
 impl App {
-    /// The private keys at hand: those in the other tabs, then those in
-    /// files given earlier. With why some keys found cannot sign.
+    /// The private keys at hand: the signers the program was given
+    /// (services such as a token), those in the other tabs, then those
+    /// in files given earlier. With why some keys found cannot sign.
     #[cfg(feature = "sign")]
-    fn sign_keys(&self) -> (Vec<Box<dyn Signer>>, Vec<String>) {
-        let mut found = Vec::new();
+    fn sign_keys(&self) -> (Vec<Rc<dyn Signer>>, Vec<String>) {
+        let mut found: Vec<Rc<dyn Signer>> = self.signers.clone();
         let mut problems = Vec::new();
         let others = self
             .views
@@ -32,7 +36,7 @@ impl App {
             .chain(self.key_files.iter().map(|(name, doc)| (name.clone(), doc)));
         for (name, doc) in others {
             let (keys, why) = sign::signers(doc, &name);
-            found.extend(keys);
+            found.extend(keys.into_iter().map(Rc::from));
             problems.extend(why);
         }
         (found, problems)
@@ -187,13 +191,14 @@ impl App {
                 registry,
                 views,
                 active,
+                verifier,
                 ..
             } = self;
             let doc: &mut Document = &mut views[*active].doc;
             let signed =
                 edit::node_at(doc, &at).and_then(|node| sign::target_at(doc, &node.hosts, node.id));
             if let Some(signed) = signed {
-                let outcome = verify::check_target(&signed, &[key]);
+                let outcome = verify::check_target(verifier.as_ref(), &signed, &[key]);
                 if outcome.ok != Some(true) {
                     message = format!("{}: {}", message, outcome.message);
                 }

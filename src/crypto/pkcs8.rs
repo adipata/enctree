@@ -11,10 +11,10 @@ use sha1::Sha1;
 use sha2::{Sha256, Sha384, Sha512};
 
 use super::Signer;
+use super::software::digest;
+use super::{Alg, Curve, Hash, Key};
 use crate::core::Value;
 use crate::format::DecodeOpts;
-use crate::verify::crypto::digest;
-use crate::verify::{Alg, Curve, Hash, Key};
 
 enum Private {
     Rsa(Box<RsaPrivateKey>),
@@ -194,10 +194,10 @@ impl Signer for Pkcs8Key {
 
 #[cfg(test)]
 mod tests {
+    use super::super::software::check;
     use super::*;
     use crate::core::Source;
     use crate::registry::Registry;
-    use crate::verify::crypto::check;
 
     fn key(name: &str) -> Box<dyn Signer> {
         let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -206,7 +206,7 @@ mod tests {
             Source::from_bytes(std::fs::read(path).unwrap()),
             &DecodeOpts::default(),
         );
-        let (mut found, problems) = super::super::signers(&doc, name);
+        let (mut found, problems) = crate::sign::signers(&doc, name);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(found.len(), 1);
         found.remove(0)
@@ -298,18 +298,17 @@ mod tests {
                 &DecodeOpts::default(),
             )
         };
-        let (found, problems) =
-            super::super::signers(&open("sign-ca-key-encrypted.pem"), "enc.pem");
+        let (found, problems) = crate::sign::signers(&open("sign-ca-key-encrypted.pem"), "enc.pem");
         assert!(found.is_empty());
         assert!(problems[0].contains("encrypted"), "{problems:?}");
-        let (found, problems) = super::super::signers(&open("ec-p256-sec1.pem"), "sec1.pem");
+        let (found, problems) = crate::sign::signers(&open("ec-p256-sec1.pem"), "sec1.pem");
         assert!(found.is_empty());
         assert!(problems[0].contains("not PKCS#8"), "{problems:?}");
-        let (found, problems) = super::super::signers(&open("x25519-pkcs8.pem"), "x.pem");
+        let (found, problems) = crate::sign::signers(&open("x25519-pkcs8.pem"), "x.pem");
         assert!(found.is_empty());
         assert!(problems[0].contains("cannot sign"), "{problems:?}");
         // A certificate holds no private key.
-        let (found, problems) = super::super::signers(&open("sign-ca.pem"), "ca.pem");
+        let (found, problems) = crate::sign::signers(&open("sign-ca.pem"), "ca.pem");
         assert!(found.is_empty() && problems.is_empty());
     }
 }

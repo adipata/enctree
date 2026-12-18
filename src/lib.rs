@@ -7,6 +7,8 @@
 //! `tui`.
 
 pub mod core;
+#[cfg(feature = "verify")]
+pub mod crypto;
 pub mod dump;
 pub mod edit;
 pub mod format;

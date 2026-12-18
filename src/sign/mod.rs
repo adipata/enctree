@@ -2,39 +2,15 @@
 //! request or a CRL whose body was edited gets a new signature over the
 //! body as it is now, with the algorithm its `signatureAlgorithm` names.
 //!
-//! Who makes the signature is behind [`Signer`]. [`Pkcs8Key`] is a
-//! private key from a PKCS#8 file; a key on a token (PKCS#11) or a
-//! remote signing service can be added as another implementation
-//! without changes elsewhere: the rest of the program only asks a
-//! signer for its name, its public key if it knows it, whether it can
-//! make a given algorithm, and a signature.
+//! Who makes the signature is behind [`Signer`] (in [`crate::crypto`],
+//! beside the [`crate::crypto::Verifier`] that checks it). [`Pkcs8Key`]
+//! is a private key from a PKCS#8 file; a key on a token (PKCS#11) or a
+//! remote signing service is another implementation of the trait.
 
-mod pkcs8;
-
-pub use pkcs8::Pkcs8Key;
+pub use crate::crypto::{Pkcs8Key, Signer};
 
 use crate::core::{Document, NodeId};
-use crate::verify::{self, Alg, Candidate, Key, Target};
-
-/// Something that makes signatures.
-pub trait Signer {
-    /// Names the signer in messages: `the private key in ca-key.pem`.
-    fn name(&self) -> &str;
-
-    /// The public key that goes with the signatures, if the signer can
-    /// tell. With it, the program checks that the key is the one the
-    /// structure expects, and verifies the signature it gets.
-    fn public_key(&self) -> Option<Key>;
-
-    /// Whether it can make signatures of this algorithm.
-    fn supports(&self, alg: &Alg) -> bool;
-
-    /// A signature over `message`, in the form the algorithm gives it:
-    /// an ECDSA-Sig-Value when `Alg::Ecdsa` says `der`. The message is
-    /// whole; a signer that signs digests hashes it with the algorithm's
-    /// hash.
-    fn sign(&self, alg: &Alg, message: &[u8]) -> Result<Vec<u8>, String>;
-}
+use crate::verify::{self, Candidate, Target};
 
 /// The signatures in a document that can be made again.
 pub fn targets(doc: &Document) -> Vec<Target> {

@@ -240,7 +240,7 @@ impl App {
             .map(|(_, other)| (other.doc.source.name(), &other.doc))
             .chain(self.key_files.iter().map(|(name, doc)| (name.clone(), doc)))
             .collect();
-        let outcomes = verify::verify(&view.doc, &name, &others);
+        let outcomes = verify::verify_with(self.verifier.as_ref(), &view.doc, &name, &others);
         if outcomes.is_empty() {
             self.message = Some(
                 "nothing here carries a signature or MAC that this program can check".to_string(),

@@ -546,6 +546,14 @@ pub struct App {
     /// with those of the open files.
     #[cfg_attr(not(feature = "verify"), allow(dead_code))]
     pub(super) key_files: Vec<(String, Document)>,
+    /// What checks signatures and MACs (`V`, and a signature just made).
+    /// In process by default; another service can take its place.
+    #[cfg(feature = "verify")]
+    pub verifier: Box<dyn crate::crypto::Verifier>,
+    /// Signers offered by `s` besides the private keys in open and given
+    /// files: keys held by a service, such as a token or a PKI.
+    #[cfg(feature = "sign")]
+    pub signers: Vec<std::rc::Rc<dyn crate::crypto::Signer>>,
 }
 
 fn confidence_note(registry: &Registry, candidate: &Candidate) -> &'static str {
@@ -591,6 +599,10 @@ impl App {
             clipboard: Box::new(MemoryClipboard::default()),
             clip: None,
             key_files: Vec::new(),
+            #[cfg(feature = "verify")]
+            verifier: Box::new(crate::crypto::software::Software),
+            #[cfg(feature = "sign")]
+            signers: Vec::new(),
         }
     }
 

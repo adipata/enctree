@@ -1,13 +1,37 @@
-//! The cryptography behind verification, from the RustCrypto crates.
+//! Verification in process, with the RustCrypto crates.
 
-use ed25519_dalek::Verifier;
+use ed25519_dalek::Verifier as _;
 use hmac::{Hmac, Mac};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey};
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 
-use super::{Alg, Curve, Hash, Key};
+use super::{Alg, Curve, Hash, Key, Verifier};
+
+/// Checks signatures and MACs in process.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Software;
+
+impl Verifier for Software {
+    fn name(&self) -> &str {
+        "enctree (RustCrypto)"
+    }
+
+    fn supports(&self, alg: &Alg, key: &Key) -> bool {
+        key.fits(alg)
+    }
+
+    fn verify(
+        &self,
+        alg: &Alg,
+        key: &Key,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<bool, String> {
+        check(alg, key, message, signature)
+    }
+}
 
 pub fn digest(hash: Hash, data: &[u8]) -> Vec<u8> {
     match hash {

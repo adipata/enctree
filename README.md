@@ -260,8 +260,11 @@ self-signed. A key known to be another one is marked `!`. The new signature is v
 `u` takes it back. RSA (PKCS#1 v1.5 and PSS), ECDSA on P-256 and P-384, and Ed25519 keys can sign.
 Encrypted PKCS#8 files are not read: decrypt them first (`openssl pkcs8 -in key.pem -out plain.pem`).
 
-Signers are behind the `sign::Signer` trait (name, public key, supported algorithms, sign), so that
-keys held elsewhere (a PKCS#11 token, a signing service) can be added beside the PKCS#8 one.
+Signing and verifying go through two traits in `enctree::crypto`: `Signer` (name, public key,
+supported algorithms, sign) and `Verifier` (name, supported algorithm and key, verify). The built-in
+ones are a PKCS#8 key and in-process checks with the RustCrypto crates. Another cryptographic service
+(a PKCS#11 token, a PKI's REST API) is another implementation: `App::verifier` takes its verifier,
+and `App::signers` lists its signers beside the keys in files.
 
 ## Configuration
 
