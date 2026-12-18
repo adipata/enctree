@@ -575,6 +575,98 @@ const BUILTIN: &[(&str, &str, &str)] = &[
         "id-slh-dsa-shake-256f",
         "SLH-DSA-SHAKE-256f signature",
     ),
+    // Pre-hash ML-DSA and SLH-DSA (FIPS 204, 205).
+    (
+        "2.16.840.1.101.3.4.3.32",
+        "id-hash-ml-dsa-44-with-sha512",
+        "HashML-DSA-44 with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.33",
+        "id-hash-ml-dsa-65-with-sha512",
+        "HashML-DSA-65 with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.34",
+        "id-hash-ml-dsa-87-with-sha512",
+        "HashML-DSA-87 with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.35",
+        "id-hash-slh-dsa-sha2-128s-with-sha256",
+        "HashSLH-DSA-SHA2-128s with SHA-256 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.36",
+        "id-hash-slh-dsa-sha2-128f-with-sha256",
+        "HashSLH-DSA-SHA2-128f with SHA-256 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.37",
+        "id-hash-slh-dsa-sha2-192s-with-sha512",
+        "HashSLH-DSA-SHA2-192s with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.38",
+        "id-hash-slh-dsa-sha2-192f-with-sha512",
+        "HashSLH-DSA-SHA2-192f with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.39",
+        "id-hash-slh-dsa-sha2-256s-with-sha512",
+        "HashSLH-DSA-SHA2-256s with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.40",
+        "id-hash-slh-dsa-sha2-256f-with-sha512",
+        "HashSLH-DSA-SHA2-256f with SHA-512 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.41",
+        "id-hash-slh-dsa-shake-128s-with-shake128",
+        "HashSLH-DSA-SHAKE-128s with SHAKE128 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.42",
+        "id-hash-slh-dsa-shake-128f-with-shake128",
+        "HashSLH-DSA-SHAKE-128f with SHAKE128 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.43",
+        "id-hash-slh-dsa-shake-192s-with-shake256",
+        "HashSLH-DSA-SHAKE-192s with SHAKE256 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.44",
+        "id-hash-slh-dsa-shake-192f-with-shake256",
+        "HashSLH-DSA-SHAKE-192f with SHAKE256 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.45",
+        "id-hash-slh-dsa-shake-256s-with-shake256",
+        "HashSLH-DSA-SHAKE-256s with SHAKE256 signature",
+    ),
+    (
+        "2.16.840.1.101.3.4.3.46",
+        "id-hash-slh-dsa-shake-256f-with-shake256",
+        "HashSLH-DSA-SHAKE-256f with SHAKE256 signature",
+    ),
+    // Stateful hash-based signatures (RFC 9708, RFC 9802).
+    (
+        "1.2.840.113549.1.9.16.3.17",
+        "id-alg-hss-lms-hashsig",
+        "HSS/LMS hash-based signature",
+    ),
+    (
+        "1.3.6.1.5.5.7.6.34",
+        "id-alg-xmss-hashsig",
+        "XMSS hash-based signature",
+    ),
+    (
+        "1.3.6.1.5.5.7.6.35",
+        "id-alg-xmssmt-hashsig",
+        "XMSS^MT hash-based signature",
+    ),
     // Hash functions and MACs.
     ("1.2.840.113549.2.5", "md5", "MD5 hash"),
     ("1.3.14.3.2.26", "sha1", "SHA-1 hash"),
@@ -855,6 +947,26 @@ mod tests {
         assert!(names.contains(&"ecdsa-with-SHA256"));
         assert!(complete("2.5.29.3").iter().any(|e| e.name == "extKeyUsage"));
         assert!(complete("").is_empty());
+    }
+
+    #[test]
+    fn stateful_and_pre_hash_signatures() {
+        assert_eq!(
+            lookup("1.2.840.113549.1.9.16.3.17").unwrap().name,
+            "id-alg-hss-lms-hashsig"
+        );
+        assert_eq!(
+            by_name("id-alg-xmssmt-hashsig").unwrap().oid,
+            "1.3.6.1.5.5.7.6.35"
+        );
+        assert_eq!(
+            lookup("2.16.840.1.101.3.4.3.34").unwrap().name,
+            "id-hash-ml-dsa-87-with-sha512"
+        );
+        assert_eq!(
+            lookup("2.16.840.1.101.3.4.3.46").unwrap().name,
+            "id-hash-slh-dsa-shake-256f-with-shake256"
+        );
     }
 
     #[test]
