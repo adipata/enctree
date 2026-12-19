@@ -19,6 +19,7 @@ pub use pkcs8::Pkcs8Key;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hash {
     Sha1,
+    Sha224,
     Sha256,
     Sha384,
     Sha512,
@@ -28,6 +29,7 @@ impl Hash {
     pub(crate) fn len(self) -> usize {
         match self {
             Hash::Sha1 => 20,
+            Hash::Sha224 => 28,
             Hash::Sha256 => 32,
             Hash::Sha384 => 48,
             Hash::Sha512 => 64,
@@ -39,6 +41,19 @@ impl Hash {
 pub enum Curve {
     P256,
     P384,
+    P521,
+}
+
+impl Curve {
+    /// The width of a coordinate, and of each half of a signature, in
+    /// bytes.
+    pub fn width(self) -> usize {
+        match self {
+            Curve::P256 => 32,
+            Curve::P384 => 48,
+            Curve::P521 => 66,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +70,7 @@ pub enum Alg {
         der: bool,
     },
     Ed25519,
+    Ed448,
     /// The tag is the first `tag_len` bytes of the HMAC.
     Hmac {
         hash: Hash,
@@ -74,7 +90,12 @@ pub enum Key {
         point: Vec<u8>,
     },
     Ed25519(Vec<u8>),
+    Ed448(Vec<u8>),
     Secret(Vec<u8>),
+    /// A key that a service holds and does not give out, such as a
+    /// secret key on a token: its reference there. Only the verifier of
+    /// that service can use it.
+    Held(String),
 }
 
 // Keys can be secret: their bytes stay out of logs and panics.
@@ -84,7 +105,9 @@ impl std::fmt::Debug for Key {
             Key::Rsa { .. } => "Key::Rsa",
             Key::Ec { .. } => "Key::Ec",
             Key::Ed25519(_) => "Key::Ed25519",
+            Key::Ed448(_) => "Key::Ed448",
             Key::Secret(_) => "Key::Secret",
+            Key::Held(_) => "Key::Held",
         })
     }
 }
@@ -96,7 +119,10 @@ impl Key {
             (Alg::RsaPkcs1(_) | Alg::RsaPss { .. }, Key::Rsa { .. })
                 | (Alg::Ecdsa { .. }, Key::Ec { .. })
                 | (Alg::Ed25519, Key::Ed25519(_))
+                | (Alg::Ed448, Key::Ed448(_))
                 | (Alg::Hmac { .. }, Key::Secret(_))
+                // What a held key is, only its service knows.
+                | (_, Key::Held(_))
         )
     }
 }

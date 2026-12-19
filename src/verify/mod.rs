@@ -95,6 +95,7 @@ fn magnitude(doc: &Document, id: NodeId) -> Option<Vec<u8>> {
 fn hash_of(oid: &str) -> Option<Hash> {
     Some(match oid {
         "1.3.14.3.2.26" => Hash::Sha1,
+        "2.16.840.1.101.3.4.2.4" => Hash::Sha224,
         "2.16.840.1.101.3.4.2.1" => Hash::Sha256,
         "2.16.840.1.101.3.4.2.2" => Hash::Sha384,
         "2.16.840.1.101.3.4.2.3" => Hash::Sha512,
@@ -147,14 +148,17 @@ impl<'a> Typed<'a> {
         let ecdsa = |hash| Alg::Ecdsa { hash, der: true };
         Ok(match oid {
             "1.2.840.113549.1.1.5" => Alg::RsaPkcs1(Hash::Sha1),
+            "1.2.840.113549.1.1.14" => Alg::RsaPkcs1(Hash::Sha224),
             "1.2.840.113549.1.1.11" => Alg::RsaPkcs1(Hash::Sha256),
             "1.2.840.113549.1.1.12" => Alg::RsaPkcs1(Hash::Sha384),
             "1.2.840.113549.1.1.13" => Alg::RsaPkcs1(Hash::Sha512),
             "1.2.840.10045.4.1" => ecdsa(Hash::Sha1),
+            "1.2.840.10045.4.3.1" => ecdsa(Hash::Sha224),
             "1.2.840.10045.4.3.2" => ecdsa(Hash::Sha256),
             "1.2.840.10045.4.3.3" => ecdsa(Hash::Sha384),
             "1.2.840.10045.4.3.4" => ecdsa(Hash::Sha512),
             "1.3.101.112" => Alg::Ed25519,
+            "1.3.101.113" => Alg::Ed448,
             // CMS names the key algorithm and gives the digest apart.
             "1.2.840.113549.1.1.1" if digest.is_some() => Alg::RsaPkcs1(digest.unwrap()),
             "1.2.840.10045.2.1" if digest.is_some() => ecdsa(digest.unwrap()),
@@ -197,6 +201,7 @@ impl<'a> Typed<'a> {
                 let curve = match oid_of(doc, self.child(algorithm, "parameters")?)? {
                     "1.2.840.10045.3.1.7" => Curve::P256,
                     "1.3.132.0.34" => Curve::P384,
+                    "1.3.132.0.35" => Curve::P521,
                     _ => return None,
                 };
                 Some(Key::Ec {
@@ -205,6 +210,7 @@ impl<'a> Typed<'a> {
                 })
             }
             "1.3.101.112" => Some(Key::Ed25519(bits.to_vec())),
+            "1.3.101.113" => Some(Key::Ed448(bits.to_vec())),
             _ => None,
         }
     }
@@ -399,6 +405,13 @@ fn rsa_public_key(der: &[u8]) -> Option<Key> {
     })
 }
 
+/// The key in an encoded SubjectPublicKeyInfo.
+pub fn key_of_spki(der: &[u8]) -> Option<Key> {
+    let doc = crate::format::ber::decode(der, &opts());
+    let root = *doc.roots.first()?;
+    Typed::new(&doc, root, "SubjectPublicKeyInfo").public_key(root)
+}
+
 /// The subject key of an encoded certificate.
 fn key_of_certificate(der: &[u8], source: &str) -> Option<Candidate> {
     let doc = crate::format::ber::decode(der, &opts());
@@ -423,6 +436,7 @@ fn jwk(doc: &Document, object: NodeId, source: &str) -> Option<Candidate> {
             let curve = match text("crv")? {
                 "P-256" => Curve::P256,
                 "P-384" => Curve::P384,
+                "P-521" => Curve::P521,
                 _ => return None,
             };
             Key::Ec {
@@ -431,6 +445,7 @@ fn jwk(doc: &Document, object: NodeId, source: &str) -> Option<Candidate> {
             }
         }
         "OKP" if text("crv") == Some("Ed25519") => Key::Ed25519(bytes("x")?),
+        "OKP" if text("crv") == Some("Ed448") => Key::Ed448(bytes("x")?),
         "oct" => Key::Secret(bytes("k")?),
         _ => return None,
     };
@@ -456,10 +471,12 @@ fn cose_key(doc: &Document, map: NodeId, source: &str) -> Option<Candidate> {
     };
     let key = match number(1)? {
         1 if number(-1) == Some(6) => Key::Ed25519(bytes(-2)?),
+        1 if number(-1) == Some(7) => Key::Ed448(bytes(-2)?),
         2 => {
             let curve = match number(-1)? {
                 1 => Curve::P256,
                 2 => Curve::P384,
+                3 => Curve::P521,
                 _ => return None,
             };
             Key::Ec {
@@ -614,7 +631,9 @@ fn cose_alg(alg: Option<i64>) -> Result<Alg, String> {
     Ok(match alg.ok_or("the headers name no algorithm")? {
         -7 | -9 => ecdsa(Hash::Sha256),
         -35 | -51 => ecdsa(Hash::Sha384),
+        -36 | -52 => ecdsa(Hash::Sha512),
         -8 | -19 => Alg::Ed25519,
+        -53 => Alg::Ed448,
         -37 => pss(Hash::Sha256),
         -38 => pss(Hash::Sha384),
         -39 => pss(Hash::Sha512),
@@ -726,7 +745,9 @@ fn jose_alg(alg: Option<&str>) -> Result<Alg, String> {
         "PS512" => pss(Hash::Sha512),
         "ES256" => ecdsa(Hash::Sha256),
         "ES384" => ecdsa(Hash::Sha384),
+        "ES512" => ecdsa(Hash::Sha512),
         "EdDSA" | "Ed25519" => Alg::Ed25519,
+        "Ed448" => Alg::Ed448,
         "none" => return Err("alg is none: there is no signature".to_string()),
         other => return Err(format!("the algorithm {other} is not supported")),
     })

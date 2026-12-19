@@ -8,7 +8,7 @@ use rsa::rand_core::OsRng;
 use rsa::traits::PublicKeyParts;
 use rsa::{Pkcs1v15Sign, Pss, RsaPrivateKey};
 use sha1::Sha1;
-use sha2::{Sha256, Sha384, Sha512};
+use sha2::{Sha224, Sha256, Sha384, Sha512};
 
 use super::Signer;
 use super::software::digest;
@@ -20,6 +20,7 @@ enum Private {
     Rsa(Box<RsaPrivateKey>),
     P256(p256::ecdsa::SigningKey),
     P384(p384::ecdsa::SigningKey),
+    P521(Box<p521::ecdsa::SigningKey>),
     Ed25519(Box<ed25519_dalek::SigningKey>),
 }
 
@@ -76,9 +77,16 @@ impl Pkcs8Key {
                 ),
                 "P-384",
             ),
+            ("1.2.840.10045.2.1", Some("1.3.132.0.35")) => {
+                use p521::pkcs8::DecodePrivateKey as _;
+                let secret = p521::SecretKey::from_pkcs8_der(der).map_err(|e| broken(&e))?;
+                let key = p521::ecdsa::SigningKey::from_slice(&secret.to_bytes())
+                    .map_err(|e| broken(&e))?;
+                (Private::P521(Box::new(key)), "P-521")
+            }
             ("1.2.840.10045.2.1", other) => {
                 return Err(format!(
-                    "EC keys on the curve {} cannot sign here; P-256 and P-384 can",
+                    "EC keys on the curve {} cannot sign here; P-256, P-384 and P-521 can",
                     other.map_or("(not named)".to_string(), crate::interpret::asn1::oid_name)
                 ));
             }
@@ -90,7 +98,7 @@ impl Pkcs8Key {
             ),
             (other, _) => {
                 return Err(format!(
-                    "{} keys cannot sign here; RSA, EC (P-256, P-384) and Ed25519 keys can",
+                    "{} keys cannot sign here; RSA, EC (P-256, P-384, P-521) and Ed25519 keys can",
                     crate::interpret::asn1::oid_name(other)
                 ));
             }
@@ -129,6 +137,13 @@ impl Signer for Pkcs8Key {
                     .as_bytes()
                     .to_vec(),
             },
+            Private::P521(key) => Key::Ec {
+                curve: Curve::P521,
+                point: p521::ecdsa::VerifyingKey::from(key.as_ref())
+                    .to_encoded_point(false)
+                    .as_bytes()
+                    .to_vec(),
+            },
             Private::Ed25519(key) => Key::Ed25519(key.verifying_key().to_bytes().to_vec()),
         })
     }
@@ -137,56 +152,82 @@ impl Signer for Pkcs8Key {
         matches!(
             (alg, &self.key),
             (Alg::RsaPkcs1(_) | Alg::RsaPss { .. }, Private::Rsa(_))
-                | (Alg::Ecdsa { .. }, Private::P256(_) | Private::P384(_))
+                | (
+                    Alg::Ecdsa { .. },
+                    Private::P256(_) | Private::P384(_) | Private::P521(_)
+                )
                 | (Alg::Ed25519, Private::Ed25519(_))
         )
     }
 
     fn sign(&self, alg: &Alg, message: &[u8]) -> Result<Vec<u8>, String> {
+        match (alg, &self.key) {
+            (Alg::Ed25519, Private::Ed25519(key)) => Ok(key.sign(message).to_bytes().to_vec()),
+            (Alg::RsaPkcs1(hash) | Alg::RsaPss { hash, .. } | Alg::Ecdsa { hash, .. }, _) => {
+                self.sign_digest(alg, &digest(*hash, message))
+            }
+            _ => Err("the key is of another type than the algorithm".to_string()),
+        }
+    }
+}
+
+impl Pkcs8Key {
+    /// A signature over a message whose digest, under the hash of the
+    /// algorithm, is `digest`. Not for Ed25519, which signs the message
+    /// itself.
+    pub fn sign_digest(&self, alg: &Alg, digest: &[u8]) -> Result<Vec<u8>, String> {
         let failed = |e: &dyn std::fmt::Display| format!("signing failed: {e}");
         match (alg, &self.key) {
             (Alg::RsaPkcs1(hash), Private::Rsa(key)) => {
                 let scheme = match hash {
                     Hash::Sha1 => Pkcs1v15Sign::new::<Sha1>(),
+                    Hash::Sha224 => Pkcs1v15Sign::new::<Sha224>(),
                     Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
                     Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
                     Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
                 };
                 // With a random number generator the operation is blinded.
-                key.sign_with_rng(&mut OsRng, scheme, &digest(*hash, message))
+                key.sign_with_rng(&mut OsRng, scheme, digest)
                     .map_err(|e| failed(&e))
             }
             (Alg::RsaPss { hash, salt }, Private::Rsa(key)) => {
                 let scheme = match hash {
                     Hash::Sha1 => Pss::new_with_salt::<Sha1>(*salt),
+                    Hash::Sha224 => Pss::new_with_salt::<Sha224>(*salt),
                     Hash::Sha256 => Pss::new_with_salt::<Sha256>(*salt),
                     Hash::Sha384 => Pss::new_with_salt::<Sha384>(*salt),
                     Hash::Sha512 => Pss::new_with_salt::<Sha512>(*salt),
                 };
-                key.sign_with_rng(&mut OsRng, scheme, &digest(*hash, message))
+                key.sign_with_rng(&mut OsRng, scheme, digest)
                     .map_err(|e| failed(&e))
             }
-            (Alg::Ecdsa { hash, der }, Private::P256(key)) => {
-                let signature: p256::ecdsa::Signature = key
-                    .sign_prehash(&digest(*hash, message))
-                    .map_err(|e| failed(&e))?;
+            (Alg::Ecdsa { der, .. }, Private::P256(key)) => {
+                let signature: p256::ecdsa::Signature =
+                    key.sign_prehash(digest).map_err(|e| failed(&e))?;
                 Ok(if *der {
                     signature.to_der().as_bytes().to_vec()
                 } else {
                     signature.to_bytes().to_vec()
                 })
             }
-            (Alg::Ecdsa { hash, der }, Private::P384(key)) => {
-                let signature: p384::ecdsa::Signature = key
-                    .sign_prehash(&digest(*hash, message))
-                    .map_err(|e| failed(&e))?;
+            (Alg::Ecdsa { der, .. }, Private::P384(key)) => {
+                let signature: p384::ecdsa::Signature =
+                    key.sign_prehash(digest).map_err(|e| failed(&e))?;
                 Ok(if *der {
                     signature.to_der().as_bytes().to_vec()
                 } else {
                     signature.to_bytes().to_vec()
                 })
             }
-            (Alg::Ed25519, Private::Ed25519(key)) => Ok(key.sign(message).to_bytes().to_vec()),
+            (Alg::Ecdsa { der, .. }, Private::P521(key)) => {
+                let signature: p521::ecdsa::Signature =
+                    key.sign_prehash(digest).map_err(|e| failed(&e))?;
+                Ok(if *der {
+                    signature.to_der().as_bytes().to_vec()
+                } else {
+                    signature.to_bytes().to_vec()
+                })
+            }
             _ => Err("the key is of another type than the algorithm".to_string()),
         }
     }
@@ -218,6 +259,7 @@ mod tests {
         let p256 = key("sign-ca-key.pem");
         let p384 = key("sign-p384-key.pem");
         let ed25519 = key("sign-ed25519-key.pem");
+        let p521 = key("sign-p521-key.pem");
         let cases: Vec<(&dyn Signer, Alg)> = vec![
             (&*rsa, Alg::RsaPkcs1(Hash::Sha1)),
             (&*rsa, Alg::RsaPkcs1(Hash::Sha256)),
@@ -261,6 +303,28 @@ mod tests {
                 &*p384,
                 Alg::Ecdsa {
                     hash: Hash::Sha512,
+                    der: false,
+                },
+            ),
+            (&*rsa, Alg::RsaPkcs1(Hash::Sha224)),
+            (
+                &*p256,
+                Alg::Ecdsa {
+                    hash: Hash::Sha224,
+                    der: true,
+                },
+            ),
+            (
+                &*p521,
+                Alg::Ecdsa {
+                    hash: Hash::Sha512,
+                    der: true,
+                },
+            ),
+            (
+                &*p521,
+                Alg::Ecdsa {
+                    hash: Hash::Sha384,
                     der: false,
                 },
             ),

@@ -5,7 +5,7 @@ use hmac::{Hmac, Mac};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey};
 use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest, Sha224, Sha256, Sha384, Sha512};
 
 use super::{Alg, Curve, Hash, Key, Verifier};
 
@@ -19,7 +19,8 @@ impl Verifier for Software {
     }
 
     fn supports(&self, alg: &Alg, key: &Key) -> bool {
-        key.fits(alg)
+        // Ed448 is not implemented here, and a held key is not here.
+        key.fits(alg) && !matches!(key, Key::Ed448(_) | Key::Held(_))
     }
 
     fn verify(
@@ -36,6 +37,7 @@ impl Verifier for Software {
 pub fn digest(hash: Hash, data: &[u8]) -> Vec<u8> {
     match hash {
         Hash::Sha1 => Sha1::digest(data).to_vec(),
+        Hash::Sha224 => Sha224::digest(data).to_vec(),
         Hash::Sha256 => Sha256::digest(data).to_vec(),
         Hash::Sha384 => Sha384::digest(data).to_vec(),
         Hash::Sha512 => Sha512::digest(data).to_vec(),
@@ -52,6 +54,7 @@ fn hmac(hash: Hash, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
     }
     Ok(match hash {
         Hash::Sha1 => mac!(Sha1),
+        Hash::Sha224 => mac!(Sha224),
         Hash::Sha256 => mac!(Sha256),
         Hash::Sha384 => mac!(Sha384),
         Hash::Sha512 => mac!(Sha512),
@@ -66,6 +69,7 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
             let key = rsa_key(n, e)?;
             let scheme = match hash {
                 Hash::Sha1 => Pkcs1v15Sign::new::<Sha1>(),
+                Hash::Sha224 => Pkcs1v15Sign::new::<Sha224>(),
                 Hash::Sha256 => Pkcs1v15Sign::new::<Sha256>(),
                 Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
                 Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
@@ -78,6 +82,7 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
             let key = rsa_key(n, e)?;
             let scheme = match hash {
                 Hash::Sha1 => Pss::new_with_salt::<Sha1>(*salt),
+                Hash::Sha224 => Pss::new_with_salt::<Sha224>(*salt),
                 Hash::Sha256 => Pss::new_with_salt::<Sha256>(*salt),
                 Hash::Sha384 => Pss::new_with_salt::<Sha384>(*salt),
                 Hash::Sha512 => Pss::new_with_salt::<Sha512>(*salt),
@@ -104,6 +109,7 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
             match curve {
                 Curve::P256 => ecdsa!(p256),
                 Curve::P384 => ecdsa!(p384),
+                Curve::P521 => ecdsa!(p521),
             }
         }
         (Alg::Ed25519, Key::Ed25519(public)) => {
@@ -120,6 +126,12 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
             let tag = hmac(*hash, secret, message)?;
             Ok(tag.get(..*tag_len) == Some(signature))
         }
+        (Alg::Ed448, Key::Ed448(_)) => {
+            Err("Ed448 is not checked by enctree itself; a key held by r2 can check it".to_string())
+        }
+        (_, Key::Held(reference)) => Err(format!(
+            "the key {reference} is held by a service: only that service can check with it"
+        )),
         _ => Err("the key is of another type than the algorithm".to_string()),
     }
 }
