@@ -207,13 +207,17 @@ impl KeyEntry {
         classes.contains(&self.class.as_str()) && self.fits(alg)
     }
 
-    /// The width of each half of an ECDSA signature of this key.
-    fn half(&self) -> Option<usize> {
+    /// The width of each half of an ECDSA signature of this key: that
+    /// of its curve, by its name or by the size of the public point.
+    pub fn half(&self) -> Option<usize> {
         match self.curve.as_deref() {
             Some("p256") => Some(32),
             Some("p384") => Some(48),
             Some("p521") => Some(66),
-            _ => None,
+            _ => match self.key()? {
+                Key::Ec { curve, .. } => Some(curve.width()),
+                _ => None,
+            },
         }
     }
 }
@@ -576,13 +580,13 @@ impl Client {
         let raw;
         let signature = match alg {
             Alg::Ecdsa { der: true, .. } => {
-                // The widest the integers are, when the curve is not known.
+                // Where the curve is not known: the narrowest of the
+                // usual widths that holds both integers.
                 let converted = match half {
                     Some(half) => ecdsa_from_der(signature, half),
-                    None => (1..=66)
-                        .rev()
-                        .map_while(|half| ecdsa_from_der(signature, half))
-                        .last(),
+                    None => [20, 24, 28, 32, 40, 48, 64, 66]
+                        .into_iter()
+                        .find_map(|half| ecdsa_from_der(signature, half)),
                 };
                 match converted {
                     Some(converted) => {

@@ -66,7 +66,8 @@ src/
     x509/ pkcs/ cms/ cose/ cwt/ jose/ kmip
     schema.rs        declarative schema tables shared by interpreters
   verify/            signature and MAC checks
-  crypto/            Signer and Verifier traits; RustCrypto checks, PKCS#8 keys
+  crypto/            Signer and Verifier traits; RustCrypto checks, PKCS#8 keys,
+                     r2/ (client of r2's HTTP API)
   sign/              signing again
   tui/               app state, panes, editors, key map, clipboard
 ```
