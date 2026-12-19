@@ -64,6 +64,19 @@ fn hmac(hash: Hash, key: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
 /// Whether `signature` is one over `message` under the key. An error
 /// means the key cannot be used: it is malformed, or of the wrong type.
 pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<bool, String> {
+    match alg {
+        Alg::RsaPkcs1(hash) | Alg::RsaPss { hash, .. } | Alg::Ecdsa { hash, .. }
+            if matches!(key, Key::Rsa { .. } | Key::Ec { .. }) =>
+        {
+            check_digest(alg, key, &digest(*hash, message), signature)
+        }
+        _ => check_message(alg, key, message, signature),
+    }
+}
+
+/// [`check`] for RSA and ECDSA, with the digest of the message under
+/// the hash of the algorithm in place of the message.
+pub fn check_digest(alg: &Alg, key: &Key, hashed: &[u8], signature: &[u8]) -> Result<bool, String> {
     match (alg, key) {
         (Alg::RsaPkcs1(hash), Key::Rsa { n, e }) => {
             let key = rsa_key(n, e)?;
@@ -74,9 +87,7 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
                 Hash::Sha384 => Pkcs1v15Sign::new::<Sha384>(),
                 Hash::Sha512 => Pkcs1v15Sign::new::<Sha512>(),
             };
-            Ok(key
-                .verify(scheme, &digest(*hash, message), signature)
-                .is_ok())
+            Ok(key.verify(scheme, hashed, signature).is_ok())
         }
         (Alg::RsaPss { hash, salt }, Key::Rsa { n, e }) => {
             let key = rsa_key(n, e)?;
@@ -87,12 +98,9 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
                 Hash::Sha384 => Pss::new_with_salt::<Sha384>(*salt),
                 Hash::Sha512 => Pss::new_with_salt::<Sha512>(*salt),
             };
-            Ok(key
-                .verify(scheme, &digest(*hash, message), signature)
-                .is_ok())
+            Ok(key.verify(scheme, hashed, signature).is_ok())
         }
-        (Alg::Ecdsa { hash, der }, Key::Ec { curve, point }) => {
-            let hashed = digest(*hash, message);
+        (Alg::Ecdsa { der, .. }, Key::Ec { curve, point }) => {
             macro_rules! ecdsa {
                 ($curve:ident) => {{
                     use $curve::ecdsa::{Signature, VerifyingKey};
@@ -103,7 +111,7 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
                     } else {
                         Signature::from_slice(signature)
                     };
-                    Ok(parsed.is_ok_and(|s| key.verify_prehash(&hashed, &s).is_ok()))
+                    Ok(parsed.is_ok_and(|s| key.verify_prehash(hashed, &s).is_ok()))
                 }};
             }
             match curve {
@@ -112,6 +120,13 @@ pub fn check(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<b
                 Curve::P521 => ecdsa!(p521),
             }
         }
+        _ => Err("the key is of another type than the algorithm".to_string()),
+    }
+}
+
+/// [`check`] for the algorithms that take the message itself.
+fn check_message(alg: &Alg, key: &Key, message: &[u8], signature: &[u8]) -> Result<bool, String> {
+    match (alg, key) {
         (Alg::Ed25519, Key::Ed25519(public)) => {
             let bytes: &[u8; 32] = public
                 .as_slice()

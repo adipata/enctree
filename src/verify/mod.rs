@@ -951,8 +951,14 @@ pub fn check_target(verifier: &dyn Verifier, target: &Target, others: &[Candidat
     let mut tried: Vec<&str> = Vec::new();
     let mut unusable = None;
     let mut expected_tried = 0;
+    // A key fits, but the verifier does not have the algorithm.
+    let mut unsupported = false;
     for (candidate, is_expected) in expected.map(|c| (c, true)).chain(rest.map(|c| (c, false))) {
-        if !candidate.key.fits(alg) || !verifier.supports(alg, &candidate.key) {
+        if !candidate.key.fits(alg) {
+            continue;
+        }
+        if !verifier.supports(alg, &candidate.key) {
+            unsupported = true;
             continue;
         }
         match verifier.verify(alg, &candidate.key, &target.message, &target.signature) {
@@ -988,6 +994,10 @@ pub fn check_target(verifier: &dyn Verifier, target: &Target, others: &[Candidat
             None,
             match unusable {
                 Some(reason) => format!("{what} not checked: {reason}"),
+                None if unsupported => format!(
+                    "{what} not checked: {} does not have this algorithm",
+                    verifier.name()
+                ),
                 None => format!(
                     "{what} not checked: no key for it; open the signer's certificate or key \
                      in another tab, or give a key file"

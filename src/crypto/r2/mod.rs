@@ -14,7 +14,8 @@
 //! in the API and are converted where the structure wants DER.
 
 mod http;
-mod json;
+#[doc(hidden)]
+pub mod json;
 
 use std::time::Duration;
 
@@ -295,7 +296,7 @@ fn operation(alg: &Alg, message: &[u8]) -> Operation {
 
 /// `r || s` as an ECDSA-Sig-Value: `SEQUENCE { INTEGER r, INTEGER s }`.
 pub fn ecdsa_to_der(raw: &[u8]) -> Result<Vec<u8>, String> {
-    if raw.is_empty() || raw.len() % 2 != 0 {
+    if raw.is_empty() || !raw.len().is_multiple_of(2) {
         return Err(format!(
             "an ECDSA signature of {} bytes is not r followed by s",
             raw.len()
