@@ -11,6 +11,8 @@
 
 #[cfg(feature = "sign")]
 mod pkcs8;
+#[cfg(feature = "r2")]
+pub mod r2;
 pub mod software;
 
 #[cfg(feature = "sign")]
