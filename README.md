@@ -89,8 +89,8 @@ cargo install --path .
 ```
 
 Formats and optional parts are Cargo features, all on by default: `ber`, `pem`, `cbor`, `json`,
-`jose`, `ttlv`, `clipboard` (system clipboard) and `verify` (signature and MAC checks). For example,
-a build without the cryptography and clipboard dependencies:
+`jose`, `ttlv`, `clipboard` (system clipboard), `verify` (signature and MAC checks), `sign`
+(signing again) and `r2` (keys held by r2). For example, a build without the cryptography and clipboard dependencies:
 
 ```sh
 cargo install --path . --no-default-features --features ber,pem,cbor,json,jose,ttlv
@@ -215,7 +215,8 @@ when it is open in the tree.
 | Key | Action |
 |---|---|
 | `v` | Validate: list every problem in the file and jump to one |
-| `V` | Verify signatures and MACs with the keys at hand |
+| `V` | Verify signatures and MACs with the keys at hand, or in r2 |
+| `s` | Sign again (X.509, JWS, COSE): key file or r2 |
 
 ![Editing a value in place](docs/screenshots/editing.png)
 
@@ -236,11 +237,90 @@ enctree leaf.pem issuer.pem
 ```
 
 The result says exactly what was checked. It does not judge whether a key should be trusted.
-Supported algorithms are RSA PKCS#1 v1.5 and PSS, ECDSA on P-256 and P-384, Ed25519 and HMAC.
+Supported algorithms are RSA PKCS#1 v1.5 and PSS, ECDSA on P-256, P-384 and P-521, Ed25519 and HMAC;
+Ed448 with a key in r2.
 Structures that need decryption (JWE, COSE_Encrypt, CMS EnvelopedData) are not verified.
 ![The result of verifying a signature, with the three verdicts](docs/screenshots/verify.png)
 
 *Verification. Decoded, valid and verified are reported separately.*
+
+### Signing again
+
+After a change, `s` makes a new signature or MAC over what the structure protects as it is now,
+with the algorithm the structure names, and puts it in place of the old one. It works on:
+
+- X.509: a certificate, a certification request, a CRL (`signatureAlgorithm`),
+- JWS, compact (a JWT) or JSON (`alg` in the header), signatures and `HS256`-style MACs,
+- COSE_Sign1, COSE_Sign and COSE_Mac0 (`alg` in the headers), unless the payload is detached.
+
+The dialog asks where the key comes from:
+
+- a key in a file open in another tab,
+- a key file given by its path,
+- a key held by [r2](https://github.com/adipata/r2), see below.
+
+A key file is a PKCS#8 private key (PEM `PRIVATE KEY` or DER) for a signature, or a JWK (`oct`) or
+symmetric COSE_Key for a MAC.
+
+```sh
+enctree leaf.pem issuer.pem issuer-key.pem
+```
+
+Only keys that can make the signature are listed. The key the structure expects comes first, marked
+`✓`: the issuer's, when its certificate is open, or the certificate's own when it is self-signed. A
+key known to be another one is marked `!`. The new signature is verified at once, and `u` takes it
+back. RSA (PKCS#1 v1.5 and PSS), ECDSA on P-256, P-384 and P-521, and Ed25519 keys can sign, with
+SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; secret keys make HMACs. Where the algorithm names a
+curve (JOSE `ES256`), only keys on that curve are listed. Encrypted PKCS#8 files are not read:
+decrypt them first (`openssl pkcs8 -in key.pem -out plain.pem`). CMS signatures are not made again.
+
+### Keys in r2
+
+[r2](https://github.com/adipata/r2) is an operator console for keys in HSMs and other providers.
+Its local HTTP API lets enctree sign and verify with keys that never leave r2. In r2, log in to the
+provider and start the API:
+
+```
+r2> login prodhsm
+r2> api start
+```
+
+In enctree:
+
+- `s`, then **Sign with a key in r2…** lists the keys in r2 that fit the algorithm (private keys,
+  or secret keys for a MAC such as a JWT with `HS256`), the expected one first. Type to filter the
+  list.
+- `V`, then **Check with a key in r2…** checks what enctree could not verify by itself with a key
+  r2 holds: a public key, a certificate, or a secret key for a MAC (JWS `HS256`, COSE_Mac0). Ed448
+  is verified this way too.
+
+The first time, enctree asks for the address of the API (`http://localhost:7272` unless r2 was
+started on another one) and keeps it until it ends. It asks for the API key only when r2 wants one
+(started with `--key` or on an address other than loopback); the key is new at every `api start`
+and is kept in memory only.
+
+What to expect:
+
+- r2 answers while it waits at its prompt. Until then the status line says `waiting for r2…`, for
+  30 seconds at most. A request is never sent twice: if no answer comes, r2 may still make the
+  signature when it is back at its prompt, and its console says so.
+- For RSA and ECDSA only the digest goes to r2 (`prehashed`), so the size of the certificate or CRL
+  does not matter. Ed25519 and Ed448 sign the message itself, which must fit in r2's limit of 1 MiB.
+- Errors show r2's own message and hint, for example that the provider is logged out.
+- The API is plain HTTP. On an address other than loopback, the API key, the data and the
+  signatures cross the network unencrypted.
+
+### One layer for cryptographic services
+
+Signing and verifying go through two traits in `enctree::crypto`: `Signer` (name, public key,
+supported algorithms, sign) and `Verifier` (name, supported algorithm and key, verify). The built-in
+implementations are a PKCS#8 key, in-process checks with the RustCrypto crates, and r2
+(`crypto::r2`: `R2Key`, `R2Verifier`). Another service (PKCS#11 directly, a PKI's REST API) is
+another implementation: `App::verifier` takes its verifier, and `App::signers` lists its signers
+beside the keys in files.
+
+`scripts/r2-live-test.sh /path/to/r2` runs the r2 client against a real r2; the other tests use a
+stand-in for its API.
 
 ## Configuration
 
@@ -334,7 +414,7 @@ again as a whole, so a part that changes its size leaves a key of no known layou
 
 - Files are read into memory. There is no streaming of very large files.
 - KMIP is supported in the TTLV encoding only, not in its JSON or XML encodings.
-- Verification does not cover ES512 / P-521, or anything that needs decryption.
+- Verification does not cover anything that needs decryption. Ed448 is verified only with a key in r2.
 - The packed polynomials inside post-quantum keys are shown as bytes, not as coefficients.
 - An EC point inside a PKCS#8 private key is not named after its curve, which is given outside the
   structure that holds the point.

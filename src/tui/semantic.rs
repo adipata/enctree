@@ -141,6 +141,7 @@ impl App {
             title: format!("{name} · Enter switches a bit, Esc closes"),
             items,
             selected,
+            filter: None,
         });
         true
     }
@@ -227,10 +228,19 @@ impl App {
     /// key files given earlier. Lists what was checked, with what.
     #[cfg(feature = "verify")]
     pub(super) fn verify(&mut self) {
+        let outcomes = self.verify_outcomes();
+        self.show_outcomes(outcomes);
+    }
+
+    /// What the program's verifier finds for the active file.
+    #[cfg(feature = "verify")]
+    pub(super) fn verify_outcomes(&self) -> Vec<crate::verify::Outcome> {
         use crate::core::Document;
         use crate::verify;
 
-        let Some(view) = self.view() else { return };
+        let Some(view) = self.view() else {
+            return Vec::new();
+        };
         let name = view.doc.source.name();
         let others: Vec<(String, &Document)> = self
             .views
@@ -240,7 +250,14 @@ impl App {
             .map(|(_, other)| (other.doc.source.name(), &other.doc))
             .chain(self.key_files.iter().map(|(name, doc)| (name.clone(), doc)))
             .collect();
-        let outcomes = verify::verify(&view.doc, &name, &others);
+        verify::verify_with(self.verifier.as_ref(), &view.doc, &name, &others)
+    }
+
+    /// Records outcomes on the active file and lists them.
+    #[cfg(feature = "verify")]
+    pub(super) fn show_outcomes(&mut self, outcomes: Vec<crate::verify::Outcome>) {
+        use crate::verify;
+
         if outcomes.is_empty() {
             self.message = Some(
                 "nothing here carries a signature or MAC that this program can check".to_string(),
@@ -276,10 +293,16 @@ impl App {
             "Check again with the keys in a file…",
             PickAction::KeyFile,
         ));
+        #[cfg(feature = "r2")]
+        items.push(PickItem::new(
+            "Check with a key in r2…",
+            PickAction::R2VerifyKeys,
+        ));
         self.mode = Mode::Picker(Picker {
             title: format!("Verification: {verified} of {} verified", outcomes.len()),
             items,
             selected: 0,
+            filter: None,
         });
     }
 

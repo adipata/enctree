@@ -9,7 +9,8 @@
 //! keys of the other documents. Nothing here judges whether a key is to
 //! be trusted.
 
-mod crypto;
+use crate::crypto::software::{self, Software};
+pub use crate::crypto::{Alg, Curve, Hash, Key, Verifier};
 
 use crate::core::{Document, Header, JsonKind, NodeId, Value, Verification};
 use crate::format::DecodeOpts;
@@ -18,91 +19,6 @@ use crate::interpret::{SIGNATURE_RULE, asn1, cose, jose, signed_digest};
 use crate::registry::Registry;
 use crate::wrap::Transform;
 use crate::wrap::base64::{Base64, Base64Url};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hash {
-    Sha1,
-    Sha256,
-    Sha384,
-    Sha512,
-}
-
-impl Hash {
-    fn len(self) -> usize {
-        match self {
-            Hash::Sha1 => 20,
-            Hash::Sha256 => 32,
-            Hash::Sha384 => 48,
-            Hash::Sha512 => 64,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Curve {
-    P256,
-    P384,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Alg {
-    RsaPkcs1(Hash),
-    RsaPss {
-        hash: Hash,
-        salt: usize,
-    },
-    /// `der`: the signature is an ECDSA-Sig-Value, as in X.509; otherwise
-    /// r and s side by side, as in COSE and JOSE.
-    Ecdsa {
-        hash: Hash,
-        der: bool,
-    },
-    Ed25519,
-    /// The tag is the first `tag_len` bytes of the HMAC.
-    Hmac {
-        hash: Hash,
-        tag_len: usize,
-    },
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub enum Key {
-    Rsa {
-        n: Vec<u8>,
-        e: Vec<u8>,
-    },
-    /// The point in uncompressed SEC1 form.
-    Ec {
-        curve: Curve,
-        point: Vec<u8>,
-    },
-    Ed25519(Vec<u8>),
-    Secret(Vec<u8>),
-}
-
-// Keys can be secret: their bytes stay out of logs and panics.
-impl std::fmt::Debug for Key {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Key::Rsa { .. } => "Key::Rsa",
-            Key::Ec { .. } => "Key::Ec",
-            Key::Ed25519(_) => "Key::Ed25519",
-            Key::Secret(_) => "Key::Secret",
-        })
-    }
-}
-
-impl Key {
-    fn fits(&self, alg: &Alg) -> bool {
-        matches!(
-            (alg, self),
-            (Alg::RsaPkcs1(_) | Alg::RsaPss { .. }, Key::Rsa { .. })
-                | (Alg::Ecdsa { .. }, Key::Ec { .. })
-                | (Alg::Ed25519, Key::Ed25519(_))
-                | (Alg::Hmac { .. }, Key::Secret(_))
-        )
-    }
-}
 
 /// A key and where it comes from.
 #[derive(Debug, Clone)]
@@ -136,6 +52,39 @@ pub struct Target {
     /// The digest a CMS signer vouches for, and what it is the digest
     /// of.
     pub digest: Option<(Hash, Vec<u8>, Vec<u8>)>,
+    /// Where a new signature over `message` goes, for the structures
+    /// whose signature can be made again with `message` alone.
+    pub place: Option<Place>,
+    /// The curve the algorithm asks of an ECDSA key, where it names one
+    /// (JOSE `ES256`, COSE `ESP256`).
+    pub curve: Option<Curve>,
+}
+
+/// How a signature is held by the node it is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A BIT STRING: a certificate, a request, a CRL.
+    BitString,
+    /// The content of the node as it is: a COSE byte string.
+    Bytes,
+    /// Base64url text: JWS.
+    Base64Url,
+}
+
+impl Place {
+    /// The content of the node for a signature.
+    pub fn content(self, signature: &[u8]) -> Vec<u8> {
+        match self {
+            Place::BitString => [&[0][..], signature].concat(),
+            Place::Bytes => signature.to_vec(),
+            Place::Base64Url => {
+                use base64::Engine;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(signature)
+                    .into_bytes()
+            }
+        }
+    }
 }
 
 /// The result for one target.
@@ -154,7 +103,7 @@ fn opts() -> DecodeOpts {
     }
 }
 
-fn span_bytes(doc: &Document, id: NodeId) -> &[u8] {
+pub(crate) fn span_bytes(doc: &Document, id: NodeId) -> &[u8] {
     &doc.buffer[doc.node(id).span.range()]
 }
 
@@ -176,6 +125,7 @@ fn magnitude(doc: &Document, id: NodeId) -> Option<Vec<u8>> {
 fn hash_of(oid: &str) -> Option<Hash> {
     Some(match oid {
         "1.3.14.3.2.26" => Hash::Sha1,
+        "2.16.840.1.101.3.4.2.4" => Hash::Sha224,
         "2.16.840.1.101.3.4.2.1" => Hash::Sha256,
         "2.16.840.1.101.3.4.2.2" => Hash::Sha384,
         "2.16.840.1.101.3.4.2.3" => Hash::Sha512,
@@ -228,14 +178,17 @@ impl<'a> Typed<'a> {
         let ecdsa = |hash| Alg::Ecdsa { hash, der: true };
         Ok(match oid {
             "1.2.840.113549.1.1.5" => Alg::RsaPkcs1(Hash::Sha1),
+            "1.2.840.113549.1.1.14" => Alg::RsaPkcs1(Hash::Sha224),
             "1.2.840.113549.1.1.11" => Alg::RsaPkcs1(Hash::Sha256),
             "1.2.840.113549.1.1.12" => Alg::RsaPkcs1(Hash::Sha384),
             "1.2.840.113549.1.1.13" => Alg::RsaPkcs1(Hash::Sha512),
             "1.2.840.10045.4.1" => ecdsa(Hash::Sha1),
+            "1.2.840.10045.4.3.1" => ecdsa(Hash::Sha224),
             "1.2.840.10045.4.3.2" => ecdsa(Hash::Sha256),
             "1.2.840.10045.4.3.3" => ecdsa(Hash::Sha384),
             "1.2.840.10045.4.3.4" => ecdsa(Hash::Sha512),
             "1.3.101.112" => Alg::Ed25519,
+            "1.3.101.113" => Alg::Ed448,
             // CMS names the key algorithm and gives the digest apart.
             "1.2.840.113549.1.1.1" if digest.is_some() => Alg::RsaPkcs1(digest.unwrap()),
             "1.2.840.10045.2.1" if digest.is_some() => ecdsa(digest.unwrap()),
@@ -278,6 +231,7 @@ impl<'a> Typed<'a> {
                 let curve = match oid_of(doc, self.child(algorithm, "parameters")?)? {
                     "1.2.840.10045.3.1.7" => Curve::P256,
                     "1.3.132.0.34" => Curve::P384,
+                    "1.3.132.0.35" => Curve::P521,
                     _ => return None,
                 };
                 Some(Key::Ec {
@@ -286,6 +240,7 @@ impl<'a> Typed<'a> {
                 })
             }
             "1.3.101.112" => Some(Key::Ed25519(bits.to_vec())),
+            "1.3.101.113" => Some(Key::Ed448(bits.to_vec())),
             _ => None,
         }
     }
@@ -335,6 +290,8 @@ impl<'a> Typed<'a> {
                 .map(|i| span_bytes(doc, i).to_vec()),
             kid: None,
             digest: None,
+            place: Some(Place::BitString),
+            curve: None,
         };
         match body {
             // A self-signed certificate names its own key.
@@ -408,6 +365,8 @@ impl<'a> Typed<'a> {
             issuer: None,
             kid: None,
             digest: None,
+            place: None,
+            curve: None,
         };
         match attributes {
             // The attributes are signed as the SET they are, not under
@@ -478,6 +437,13 @@ fn rsa_public_key(der: &[u8]) -> Option<Key> {
     })
 }
 
+/// The key in an encoded SubjectPublicKeyInfo.
+pub fn key_of_spki(der: &[u8]) -> Option<Key> {
+    let doc = crate::format::ber::decode(der, &opts());
+    let root = *doc.roots.first()?;
+    Typed::new(&doc, root, "SubjectPublicKeyInfo").public_key(root)
+}
+
 /// The subject key of an encoded certificate.
 fn key_of_certificate(der: &[u8], source: &str) -> Option<Candidate> {
     let doc = crate::format::ber::decode(der, &opts());
@@ -502,6 +468,7 @@ fn jwk(doc: &Document, object: NodeId, source: &str) -> Option<Candidate> {
             let curve = match text("crv")? {
                 "P-256" => Curve::P256,
                 "P-384" => Curve::P384,
+                "P-521" => Curve::P521,
                 _ => return None,
             };
             Key::Ec {
@@ -510,6 +477,7 @@ fn jwk(doc: &Document, object: NodeId, source: &str) -> Option<Candidate> {
             }
         }
         "OKP" if text("crv") == Some("Ed25519") => Key::Ed25519(bytes("x")?),
+        "OKP" if text("crv") == Some("Ed448") => Key::Ed448(bytes("x")?),
         "oct" => Key::Secret(bytes("k")?),
         _ => return None,
     };
@@ -535,10 +503,12 @@ fn cose_key(doc: &Document, map: NodeId, source: &str) -> Option<Candidate> {
     };
     let key = match number(1)? {
         1 if number(-1) == Some(6) => Key::Ed25519(bytes(-2)?),
+        1 if number(-1) == Some(7) => Key::Ed448(bytes(-2)?),
         2 => {
             let curve = match number(-1)? {
                 1 => Curve::P256,
                 2 => Curve::P384,
+                3 => Curve::P521,
                 _ => return None,
             };
             Key::Ec {
@@ -646,7 +616,7 @@ pub fn keys(doc: &Document, source: &str) -> Vec<Candidate> {
 
 /// Calls `visit` for a document and every document nested in it, with
 /// the hosts that lead there.
-fn each_layer<'a>(
+pub(crate) fn each_layer<'a>(
     doc: &'a Document,
     hosts: &mut Vec<NodeId>,
     visit: &mut impl FnMut(&'a Document, &[NodeId]),
@@ -693,7 +663,9 @@ fn cose_alg(alg: Option<i64>) -> Result<Alg, String> {
     Ok(match alg.ok_or("the headers name no algorithm")? {
         -7 | -9 => ecdsa(Hash::Sha256),
         -35 | -51 => ecdsa(Hash::Sha384),
+        -36 | -52 => ecdsa(Hash::Sha512),
         -8 | -19 => Alg::Ed25519,
+        -53 => Alg::Ed448,
         -37 => pss(Hash::Sha256),
         -38 => pss(Hash::Sha384),
         -39 => pss(Hash::Sha512),
@@ -779,6 +751,14 @@ fn cose_target(
         issuer: None,
         kid: header(4),
         digest: None,
+        // A detached payload is not here to be signed.
+        place: (doc.node(payload).value != Value::Null).then_some(Place::Bytes),
+        curve: match alg_number {
+            Some(-9) => Some(Curve::P256),
+            Some(-51) => Some(Curve::P384),
+            Some(-52) => Some(Curve::P521),
+            _ => None,
+        },
     })
 }
 
@@ -804,7 +784,9 @@ fn jose_alg(alg: Option<&str>) -> Result<Alg, String> {
         "PS512" => pss(Hash::Sha512),
         "ES256" => ecdsa(Hash::Sha256),
         "ES384" => ecdsa(Hash::Sha384),
+        "ES512" => ecdsa(Hash::Sha512),
         "EdDSA" | "Ed25519" => Alg::Ed25519,
+        "Ed448" => Alg::Ed448,
         "none" => return Err("alg is none: there is no signature".to_string()),
         other => return Err(format!("the algorithm {other} is not supported")),
     })
@@ -862,6 +844,13 @@ fn jws_target(
         issuer: None,
         kid: text("kid").map(|k| k.as_bytes().to_vec()),
         digest: None,
+        place: Some(Place::Base64Url),
+        curve: match alg {
+            Some("ES256") => Some(Curve::P256),
+            Some("ES384") => Some(Curve::P384),
+            Some("ES512") => Some(Curve::P521),
+            _ => None,
+        },
     }
 }
 
@@ -971,15 +960,14 @@ pub fn targets(doc: &Document) -> Vec<Target> {
     found
 }
 
-use crypto::check;
-
 /// Whether the digest a CMS signer vouches for is that of the content.
 fn digest_matches(digest: &(Hash, Vec<u8>, Vec<u8>)) -> bool {
-    crypto::digest(digest.0, &digest.2) == digest.1
+    software::digest(digest.0, &digest.2) == digest.1
 }
 
-/// Checks one target against the keys it names and then `others`.
-pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
+/// Checks one target against the keys it names and then `others`,
+/// with a verifier.
+pub fn check_target(verifier: &dyn Verifier, target: &Target, others: &[Candidate]) -> Outcome {
     let outcome = |ok, message: String| Outcome {
         hosts: target.hosts.clone(),
         node: target.node,
@@ -1008,11 +996,17 @@ pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
     let mut tried: Vec<&str> = Vec::new();
     let mut unusable = None;
     let mut expected_tried = 0;
+    // A key fits, but the verifier does not have the algorithm.
+    let mut unsupported = false;
     for (candidate, is_expected) in expected.map(|c| (c, true)).chain(rest.map(|c| (c, false))) {
         if !candidate.key.fits(alg) {
             continue;
         }
-        match check(alg, &candidate.key, &target.message, &target.signature) {
+        if !verifier.supports(alg, &candidate.key) {
+            unsupported = true;
+            continue;
+        }
+        match verifier.verify(alg, &candidate.key, &target.message, &target.signature) {
             Ok(true) => {
                 let from = &candidate.from;
                 return match &target.digest {
@@ -1045,6 +1039,10 @@ pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
             None,
             match unusable {
                 Some(reason) => format!("{what} not checked: {reason}"),
+                None if unsupported => format!(
+                    "{what} not checked: {} does not have this algorithm",
+                    verifier.name()
+                ),
                 None => format!(
                     "{what} not checked: no key for it; open the signer's certificate or key \
                      in another tab, or give a key file"
@@ -1069,15 +1067,26 @@ pub fn check_target(target: &Target, others: &[Candidate]) -> Outcome {
 }
 
 /// Verifies everything in `doc` that can be verified, with the keys in
-/// the document itself and in `others` (each with the name of its file).
+/// the document itself and in `others` (each with the name of its file),
+/// in process.
 pub fn verify(doc: &Document, name: &str, others: &[(String, &Document)]) -> Vec<Outcome> {
+    verify_with(&Software, doc, name, others)
+}
+
+/// [`verify`] with the checks made by `verifier`.
+pub fn verify_with(
+    verifier: &dyn Verifier,
+    doc: &Document,
+    name: &str,
+    others: &[(String, &Document)],
+) -> Vec<Outcome> {
     let mut candidates = keys(doc, name);
     for (other_name, other) in others {
         candidates.extend(keys(other, other_name));
     }
     targets(doc)
         .iter()
-        .map(|target| check_target(target, &candidates))
+        .map(|target| check_target(verifier, target, &candidates))
         .collect()
 }
 
