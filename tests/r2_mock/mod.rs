@@ -11,7 +11,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use enctree::crypto::r2::json::{Json, quote};
-use enctree::crypto::software::{check, check_digest};
+use enctree::crypto::software::{MacKey, check, check_digest};
 use enctree::crypto::{Alg, Hash, Key, Pkcs8Key, Signer};
 
 /// The DER in a PEM file.
@@ -494,6 +494,17 @@ fn operate(state: &State, verify: bool, json: &Json) -> Result<String, (u16, Str
             "{{\"key\":{},\"mechanism\":{},\"valid\":{valid}}}",
             quote(reference),
             quote(mechanism)
+        ));
+    }
+    if let Some(secret) = &key.secret {
+        let tag = MacKey::new("mock", secret.clone())
+            .sign(&alg, &data)
+            .map_err(|e| (500, error("crypto", &e, None, "")))?;
+        return Ok(format!(
+            "{{\"key\":{},\"mechanism\":{},\"encoding\":\"base64\",\"signature\":{}}}",
+            quote(reference),
+            quote(mechanism),
+            quote(&STANDARD.encode(tag))
         ));
     }
     let Some(pkcs8) = &key.private else {

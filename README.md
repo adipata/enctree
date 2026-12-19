@@ -216,7 +216,7 @@ when it is open in the tree.
 |---|---|
 | `v` | Validate: list every problem in the file and jump to one |
 | `V` | Verify signatures and MACs with the keys at hand, or in r2 |
-| `s` | Sign a changed certificate, request or CRL again: key file or r2 |
+| `s` | Sign again (X.509, JWS, COSE): key file or r2 |
 
 ![Editing a value in place](docs/screenshots/editing.png)
 
@@ -246,13 +246,21 @@ Structures that need decryption (JWE, COSE_Encrypt, CMS EnvelopedData) are not v
 
 ### Signing again
 
-After a change to a certificate, a certification request or a CRL, `s` makes a new signature over
-the body as it is now, with the algorithm that `signatureAlgorithm` names, and puts it in place of
-the old one. The dialog asks where the key comes from:
+After a change, `s` makes a new signature or MAC over what the structure protects as it is now,
+with the algorithm the structure names, and puts it in place of the old one. It works on:
 
-- a PKCS#8 private key (PEM `PRIVATE KEY` or DER) open in another tab,
-- a PKCS#8 file given by its path,
+- X.509: a certificate, a certification request, a CRL (`signatureAlgorithm`),
+- JWS, compact (a JWT) or JSON (`alg` in the header), signatures and `HS256`-style MACs,
+- COSE_Sign1, COSE_Sign and COSE_Mac0 (`alg` in the headers), unless the payload is detached.
+
+The dialog asks where the key comes from:
+
+- a key in a file open in another tab,
+- a key file given by its path,
 - a key held by [r2](https://github.com/adipata/r2), see below.
+
+A key file is a PKCS#8 private key (PEM `PRIVATE KEY` or DER) for a signature, or a JWK (`oct`) or
+symmetric COSE_Key for a MAC.
 
 ```sh
 enctree leaf.pem issuer.pem issuer-key.pem
@@ -262,8 +270,9 @@ Only keys that can make the signature are listed. The key the structure expects 
 `✓`: the issuer's, when its certificate is open, or the certificate's own when it is self-signed. A
 key known to be another one is marked `!`. The new signature is verified at once, and `u` takes it
 back. RSA (PKCS#1 v1.5 and PSS), ECDSA on P-256, P-384 and P-521, and Ed25519 keys can sign, with
-SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512. Encrypted PKCS#8 files are not read: decrypt them
-first (`openssl pkcs8 -in key.pem -out plain.pem`).
+SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; secret keys make HMACs. Where the algorithm names a
+curve (JOSE `ES256`), only keys on that curve are listed. Encrypted PKCS#8 files are not read:
+decrypt them first (`openssl pkcs8 -in key.pem -out plain.pem`). CMS signatures are not made again.
 
 ### Keys in r2
 
@@ -278,8 +287,9 @@ r2> api start
 
 In enctree:
 
-- `s`, then **Sign with a key in r2…** lists the private keys in r2 that fit the algorithm, the
-  expected one first. Type to filter the list.
+- `s`, then **Sign with a key in r2…** lists the keys in r2 that fit the algorithm (private keys,
+  or secret keys for a MAC such as a JWT with `HS256`), the expected one first. Type to filter the
+  list.
 - `V`, then **Check with a key in r2…** checks what enctree could not verify by itself with a key
   r2 holds: a public key, a certificate, or a secret key for a MAC (JWS `HS256`, COSE_Mac0). Ed448
   is verified this way too.

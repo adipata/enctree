@@ -52,9 +52,39 @@ pub struct Target {
     /// The digest a CMS signer vouches for, and what it is the digest
     /// of.
     pub digest: Option<(Hash, Vec<u8>, Vec<u8>)>,
-    /// The signature is the BIT STRING of a certificate, request or CRL
-    /// and is made over `message` alone: it can be made again.
-    pub resignable: bool,
+    /// Where a new signature over `message` goes, for the structures
+    /// whose signature can be made again with `message` alone.
+    pub place: Option<Place>,
+    /// The curve the algorithm asks of an ECDSA key, where it names one
+    /// (JOSE `ES256`, COSE `ESP256`).
+    pub curve: Option<Curve>,
+}
+
+/// How a signature is held by the node it is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A BIT STRING: a certificate, a request, a CRL.
+    BitString,
+    /// The content of the node as it is: a COSE byte string.
+    Bytes,
+    /// Base64url text: JWS.
+    Base64Url,
+}
+
+impl Place {
+    /// The content of the node for a signature.
+    pub fn content(self, signature: &[u8]) -> Vec<u8> {
+        match self {
+            Place::BitString => [&[0][..], signature].concat(),
+            Place::Bytes => signature.to_vec(),
+            Place::Base64Url => {
+                use base64::Engine;
+                base64::engine::general_purpose::URL_SAFE_NO_PAD
+                    .encode(signature)
+                    .into_bytes()
+            }
+        }
+    }
 }
 
 /// The result for one target.
@@ -260,7 +290,8 @@ impl<'a> Typed<'a> {
                 .map(|i| span_bytes(doc, i).to_vec()),
             kid: None,
             digest: None,
-            resignable: true,
+            place: Some(Place::BitString),
+            curve: None,
         };
         match body {
             // A self-signed certificate names its own key.
@@ -334,7 +365,8 @@ impl<'a> Typed<'a> {
             issuer: None,
             kid: None,
             digest: None,
-            resignable: false,
+            place: None,
+            curve: None,
         };
         match attributes {
             // The attributes are signed as the SET they are, not under
@@ -719,7 +751,14 @@ fn cose_target(
         issuer: None,
         kid: header(4),
         digest: None,
-        resignable: false,
+        // A detached payload is not here to be signed.
+        place: (doc.node(payload).value != Value::Null).then_some(Place::Bytes),
+        curve: match alg_number {
+            Some(-9) => Some(Curve::P256),
+            Some(-51) => Some(Curve::P384),
+            Some(-52) => Some(Curve::P521),
+            _ => None,
+        },
     })
 }
 
@@ -805,7 +844,13 @@ fn jws_target(
         issuer: None,
         kid: text("kid").map(|k| k.as_bytes().to_vec()),
         digest: None,
-        resignable: false,
+        place: Some(Place::Base64Url),
+        curve: match alg {
+            Some("ES256") => Some(Curve::P256),
+            Some("ES384") => Some(Curve::P384),
+            Some("ES512") => Some(Curve::P521),
+            _ => None,
+        },
     }
 }
 

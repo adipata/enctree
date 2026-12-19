@@ -245,7 +245,7 @@ fn a_self_signed_certificate_is_signed_with_its_key_in_another_tab() {
         "{items:#?}"
     );
     assert!(
-        items.contains(&"Sign with the private key in a file…".to_string()),
+        items.contains(&"Sign with the key in a file…".to_string()),
         "{items:#?}"
     );
     s.pick("✓ Sign");
@@ -319,12 +319,11 @@ fn the_key_can_come_from_a_file() {
     s.char('s');
     let items = picker(&s);
     assert!(
-        items[0].starts_with(
-            "? signature over tbsCertificate (id-RSASSA-PSS): no private key at hand fits it"
-        ),
+        items[0]
+            .starts_with("? signature over tbsCertificate (id-RSASSA-PSS): no key at hand fits it"),
         "{items:#?}"
     );
-    s.pick("Sign with the private key in a file");
+    s.pick("Sign with the key in a file");
     // Files that hold no key that can sign are refused, with the reason.
     s.enter("tests/data/no-such-file");
     assert!(s.text().contains("cannot read"), "{}", s.text());
@@ -338,7 +337,8 @@ fn the_key_can_come_from_a_file() {
     assert!(s.text().contains("not PKCS#8"), "{}", s.text());
     s.enter("tests/data/sign-ca.pem");
     assert!(
-        s.text().contains("no PKCS#8 private key found"),
+        s.text()
+            .contains("no PKCS#8 private key or secret key found"),
         "{}",
         s.text()
     );
@@ -354,7 +354,8 @@ fn nothing_to_sign_says_so() {
     let mut s = Screen::with(|r| vec![open(r, COSE_KEY)]);
     s.char('s');
     assert!(
-        s.status().contains("nothing here is a certificate"),
+        s.status()
+            .contains("nothing here carries a signature or MAC that can be made again"),
         "{}",
         s.status()
     );
@@ -422,4 +423,158 @@ fn signing_and_verifying_go_through_the_services_given() {
         "{:#?}",
         picker(&s)
     );
+}
+
+const JWS_HS256: &[u8] = include_bytes!("data/rfc7515-a1.jws");
+const JWS_KEY: &[u8] = include_bytes!("data/rfc7515-a1-key.json");
+const JWS_ES256: &[u8] = include_bytes!("data/es256-jwk.jws");
+const JWS_JSON: &[u8] = include_bytes!("data/jws-flattened.json");
+const SIGN1: &[u8] = include_bytes!("data/sign1-es256.cose");
+const MAC0: &[u8] = include_bytes!("data/mac0.cose");
+const CA_PUB: &[u8] = include_bytes!("data/sign-ca-pub.pem");
+
+/// The outcome lines of `V`.
+fn verdicts(s: &mut Screen) -> Vec<String> {
+    s.char('V');
+    let items = picker(s);
+    s.key(KeyCode::Esc);
+    items
+}
+
+#[test]
+fn a_jwt_gets_a_new_mac_from_the_key_in_another_tab() {
+    let mut s = Screen::with(|r| vec![open(r, JWS_HS256), open(r, JWS_KEY)]);
+    assert!(verdicts(&mut s)[0].starts_with("✓ JWS signature"));
+    // Another issuer: the MAC no longer fits.
+    s.find("iss");
+    s.key(KeyCode::Enter);
+    s.enter("jane");
+    assert!(
+        !verdicts(&mut s)[0].starts_with("✓"),
+        "{:#?}",
+        verdicts(&mut s)
+    );
+    s.char('s');
+    let items = picker(&s);
+    assert!(
+        items[0].contains(
+            "Sign JWS signature over the protected header and the payload (HS256) with the JWK"
+        ),
+        "{items:#?}"
+    );
+    s.key(KeyCode::Enter);
+    assert!(
+        s.status().contains("signed JWS signature"),
+        "{}",
+        s.status()
+    );
+    assert!(verdicts(&mut s)[0].starts_with("✓ JWS signature"));
+    // The token is three base64url segments still, the last one new.
+    let text = String::from_utf8(s.doc().buffer.clone()).unwrap();
+    let original = String::from_utf8_lossy(JWS_HS256);
+    let (new, old): (Vec<&str>, Vec<&str>) = (
+        text.trim().split('.').collect(),
+        original.trim().split('.').collect(),
+    );
+    assert_eq!(new.len(), 3);
+    assert_eq!(new[0], old[0]);
+    assert_ne!(new[1], old[1]);
+    assert_ne!(new[2], old[2]);
+    assert_eq!(new[2].len(), 43);
+    // Undo takes the MAC back.
+    s.char('u');
+    assert!(!verdicts(&mut s)[0].starts_with("✓"));
+}
+
+#[test]
+fn a_jws_is_signed_with_a_key_on_the_curve_its_algorithm_names() {
+    // ES256 wants P-256: the P-384 and P-521 keys are not offered.
+    let mut s = Screen::with(|r| {
+        vec![
+            open(r, JWS_ES256),
+            open(r, P384_KEY),
+            open(r, CA_KEY),
+            open(r, CA_PUB),
+        ]
+    });
+    s.char('s');
+    let items = picker(&s);
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.contains("private key in"))
+            .count(),
+        1,
+        "{items:#?}"
+    );
+    // The header names another key as the signer's.
+    assert!(items[0].starts_with("! Sign JWS signature"), "{items:#?}");
+    assert!(items[0].contains("the P-256 private key"), "{items:#?}");
+    s.key(KeyCode::Enter);
+    assert!(
+        s.status().contains("NOT the expected key"),
+        "{}",
+        s.status()
+    );
+    // It is r || s, 64 bytes, in base64url.
+    let text = String::from_utf8(s.doc().buffer.clone()).unwrap();
+    assert_eq!(text.trim().rsplit('.').next().unwrap().len(), 86);
+    // The public key in the other tab verifies it.
+    let verdict = &verdicts(&mut s)[0];
+    assert!(verdict.starts_with("✓ JWS signature"), "{verdict}");
+    assert!(verdict.contains("the public key in"), "{verdict}");
+}
+
+#[test]
+fn a_json_jws_and_the_certificate_in_it_are_signed_apart() {
+    let mut s = Screen::with(|r| vec![open(r, JWS_JSON), open(r, CA_KEY), open(r, CA_PUB)]);
+    s.char('s');
+    let items = picker(&s);
+    assert!(items[0].contains("Sign JWS signature"), "{items:#?}");
+    assert!(
+        items[1].contains("Sign signature over tbsCertificate"),
+        "{items:#?}"
+    );
+    s.key(KeyCode::Enter);
+    let verdicts = verdicts(&mut s);
+    assert!(verdicts[0].starts_with("✓ JWS signature"), "{verdicts:#?}");
+    // The file is JSON still, with the new signature as a string.
+    let text = String::from_utf8(s.doc().buffer.clone()).unwrap();
+    assert!(text.contains("\"signature\""), "{text}");
+    assert!(text.trim_end().ends_with('}'), "{text}");
+}
+
+#[test]
+fn cose_signatures_and_tags_are_made_again() {
+    let mut s = Screen::with(|r| vec![open(r, SIGN1), open(r, CA_KEY), open(r, CA_PUB)]);
+    s.char('s');
+    let items = picker(&s);
+    assert!(
+        items[0].contains(
+            "Sign COSE signature over the protected header and the payload (ES256) with the P-256"
+        ),
+        "{items:#?}"
+    );
+    s.key(KeyCode::Enter);
+    assert!(
+        s.status().contains("signed COSE signature"),
+        "{}",
+        s.status()
+    );
+    let verdict = &verdicts(&mut s)[0];
+    assert!(verdict.starts_with("✓ COSE signature"), "{verdict}");
+    // The byte string holds r || s: the file is as long as it was.
+    assert_eq!(s.doc().buffer.len(), SIGN1.len());
+
+    // A tag: HMAC with the secret key of a JWK.
+    let mut s = Screen::with(|r| vec![open(r, MAC0), open(r, JWS_KEY)]);
+    assert!(verdicts(&mut s)[0].starts_with("✓ COSE tag"));
+    s.find("payload");
+    s.key(KeyCode::Enter);
+    s.enter("CAFE");
+    assert!(!verdicts(&mut s)[0].starts_with("✓"));
+    s.char('s');
+    assert!(picker(&s)[0].contains("Sign COSE tag"), "{:#?}", picker(&s));
+    s.key(KeyCode::Enter);
+    assert!(verdicts(&mut s)[0].starts_with("✓ COSE tag"));
 }

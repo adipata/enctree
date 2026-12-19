@@ -34,6 +34,55 @@ impl Verifier for Software {
     }
 }
 
+/// A secret key to compute MACs with, such as the `oct` key of a JWK.
+pub struct MacKey {
+    name: String,
+    secret: Vec<u8>,
+}
+
+impl MacKey {
+    /// `name` says where the key is from: `the JWK "mac" in keys.json`.
+    pub fn new(name: impl Into<String>, secret: Vec<u8>) -> Self {
+        MacKey {
+            name: name.into(),
+            secret,
+        }
+    }
+}
+
+// The key stays out of logs and panics.
+impl std::fmt::Debug for MacKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "MacKey({})", self.name)
+    }
+}
+
+impl super::Signer for MacKey {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// A MAC is checked with the key that makes it: the key itself.
+    fn public_key(&self) -> Option<Key> {
+        Some(Key::Secret(self.secret.clone()))
+    }
+
+    fn supports(&self, alg: &Alg) -> bool {
+        matches!(alg, Alg::Hmac { .. })
+    }
+
+    fn sign(&self, alg: &Alg, message: &[u8]) -> Result<Vec<u8>, String> {
+        match alg {
+            Alg::Hmac { hash, tag_len } => {
+                let mut tag = hmac(*hash, &self.secret, message)?;
+                tag.truncate(*tag_len);
+                Ok(tag)
+            }
+            _ => Err("a secret key makes MACs, not signatures".to_string()),
+        }
+    }
+}
+
 pub fn digest(hash: Hash, data: &[u8]) -> Vec<u8> {
     match hash {
         Hash::Sha1 => Sha1::digest(data).to_vec(),

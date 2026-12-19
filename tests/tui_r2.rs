@@ -737,3 +737,73 @@ fn the_client_follows_the_contract_on_its_own() {
     assert!(client.keys(None).is_ok());
     mock.assert_clean();
 }
+
+#[test]
+fn jws_and_cose_are_signed_with_keys_in_r2() {
+    let mock = Mock::start(keys());
+    // A JWT with HS256: the secret key stays in r2, which also checks
+    // the new MAC.
+    let mut s = Screen::with(|r| vec![open(r, JWS)]);
+    s.find("iss");
+    s.key(KeyCode::Enter);
+    s.enter("jane");
+    list_r2_keys(&mut s, &mock);
+    assert_eq!(picker(&s), ["  mem:hs:secret  (secret 512)"]);
+    s.key(KeyCode::Enter);
+    s.wait();
+    assert!(
+        s.status()
+            .contains("signed JWS signature over the protected header and the payload (HS256)"),
+        "{}",
+        s.status()
+    );
+    let sign = &mock.bodies("/v1/sign")[0];
+    assert_eq!(sign.member_text("key"), Some("mem:hs:secret"));
+    assert_eq!(sign.member_text("mechanism"), Some("hmac"));
+    assert_eq!(params(sign).member_text("hash"), Some("sha256"));
+    assert_eq!(params(sign).get("mac_len"), Some(&Json::Number(32.0)));
+    // The message is the two segments as they are in the token.
+    let text = String::from_utf8(s.doc().buffer.clone()).unwrap();
+    let signed = text.trim().rsplit_once('.').unwrap().0;
+    assert_eq!(data(sign), signed.as_bytes());
+    // r2 verified what it made, and the detail of the signature says so.
+    assert_eq!(mock.bodies("/v1/verify").len(), 1);
+    s.find("signature");
+    assert!(
+        s.text()
+            .contains("verifies with the key mem:hs:secret in r2"),
+        "{}",
+        s.text()
+    );
+
+    // COSE_Sign1 with ES256: r || s goes into the byte string as it is.
+    let sample = include_bytes!("data/sign1-es256.cose");
+    let mut s = Screen::with(|r| vec![open(r, sample), open(r, CA_PUB)]);
+    list_r2_keys(&mut s, &mock);
+    let items = picker(&s);
+    // P-521 is an EC key too; ES256 does not name a curve in COSE.
+    assert!(
+        items.iter().any(|i| i.contains("mem:ca:priv")),
+        "{items:#?}"
+    );
+    s.pick("  mem:ca:priv");
+    s.wait();
+    assert!(
+        s.status().contains("signed COSE signature"),
+        "{}",
+        s.status()
+    );
+    assert_eq!(s.doc().buffer.len(), sample.len());
+    verifies(&mut s, "the public key in");
+
+    // JWS ES256 names P-256: the P-521 key is not offered.
+    let mut s = Screen::with(|r| vec![open(r, include_bytes!("data/es256-jwk.jws"))]);
+    list_r2_keys(&mut s, &mock);
+    let items = picker(&s);
+    assert!(!items.iter().any(|i| i.contains("mem:big")), "{items:#?}");
+    assert!(
+        items.iter().any(|i| i.contains("mem:ca:priv")),
+        "{items:#?}"
+    );
+    mock.assert_clean();
+}

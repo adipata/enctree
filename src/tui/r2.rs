@@ -286,11 +286,9 @@ mod with_r2 {
             let mut usable: Vec<(Fit, &KeyEntry)> = list
                 .keys
                 .iter()
-                .filter(|entry| entry.signs(alg))
-                .map(|entry| {
-                    let signer = R2Key::new(client.clone(), entry.clone());
-                    (sign::fit(&signed, &signer, &public), entry)
-                })
+                .map(|entry| (R2Key::new(client.clone(), entry.clone()), entry))
+                .filter(|(signer, entry)| entry.signs(alg) && sign::can_sign(&signed, signer))
+                .map(|(signer, entry)| (sign::fit(&signed, &signer, &public), entry))
                 .collect();
             // The expected key first, a key known to be another last.
             usable.sort_by_key(|(fit, _)| match fit {
@@ -317,7 +315,7 @@ mod with_r2 {
                     item
                 })
                 .collect();
-            let none = format!("r2 lists no private key that can make the {}.", signed.what);
+            let none = format!("r2 lists no key that can make the {}.", signed.what);
             self.r2_key_picker(
                 client,
                 format!("Sign with a key in r2 ({})", client.url),
@@ -370,7 +368,7 @@ mod with_r2 {
                 None => format!("the key {reference} in r2"),
             };
             let signature = client.sign(reference, &alg, &signed.message)?;
-            let content = [&[0][..], &signature].concat();
+            let content = sign::content(&signed, &signature).map_err(Error::Request)?;
             // The new signature is checked here when r2 gave the public
             // key and this program has the algorithm, by r2 otherwise.
             let public = signer

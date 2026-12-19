@@ -1,5 +1,5 @@
-//! `s`: signs a changed certificate, request or CRL again, with a
-//! private key from another tab or from a file.
+//! `s`: signs a changed certificate, request, CRL, JWS or COSE message
+//! again, with a key from another tab or from a file.
 
 use super::app::{App, Mode};
 #[cfg(feature = "sign")]
@@ -66,7 +66,7 @@ impl App {
         let targets = sign::targets(&view.doc);
         if targets.is_empty() {
             self.message = Some(
-                "nothing here is a certificate, request or CRL with a signature to make again"
+                "nothing here carries a signature or MAC that can be made again (X.509, JWS, COSE)"
                     .to_string(),
             );
             return;
@@ -100,7 +100,7 @@ impl App {
             });
             if usable.is_empty() {
                 items.push(PickItem::new(
-                    format!("? {}: no private key at hand fits it", target.what),
+                    format!("? {}: no key at hand fits it", target.what),
                     goto,
                 ));
             }
@@ -122,7 +122,7 @@ impl App {
             }
         }
         items.push(PickItem::new(
-            "Sign with the private key in a file…",
+            "Sign with the key in a file…",
             PickAction::SignKeyFile,
         ));
         // Keys that r2 holds, for each signature that can be made.
@@ -248,8 +248,8 @@ impl App {
 
     pub(super) fn ask_sign_key_file(&mut self) {
         self.mode = Mode::Input(Input::new(
-            "Private key file",
-            "a PKCS#8 private key (PEM or DER): RSA, EC P-256 or P-384, Ed25519",
+            "Key file",
+            "a PKCS#8 private key (RSA, EC, Ed25519), or for a MAC a JWK or COSE_Key",
             String::new(),
             Purpose::SignKeyFile,
         ));
@@ -270,10 +270,12 @@ impl App {
         let doc = self.registry.open(source, &self.opts);
         let (found, problems) = sign::signers(&doc, &name);
         if found.is_empty() {
-            return Err(problems
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| format!("no PKCS#8 private key found in {}", path.display())));
+            return Err(problems.into_iter().next().unwrap_or_else(|| {
+                format!(
+                    "no PKCS#8 private key or secret key found in {}",
+                    path.display()
+                )
+            }));
         }
         self.key_files.retain(|(known, _)| *known != name);
         self.key_files.push((name, doc));
