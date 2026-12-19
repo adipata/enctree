@@ -135,6 +135,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Mode::About => draw_about(frame),
         Mode::Picker(picker) => draw_picker(frame, picker),
         Mode::Input(input) => draw_input(frame, input),
+        Mode::Notice { title, lines } => draw_notice(frame, title, lines),
         _ => {}
     }
 }
@@ -651,6 +652,7 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 fn draw_picker(frame: &mut Frame, picker: &Picker) {
+    let shown = picker.shown();
     let label_width = picker
         .items
         .iter()
@@ -659,35 +661,76 @@ fn draw_picker(frame: &mut Frame, picker: &Picker) {
         .unwrap_or(0)
         .max(12);
     let width = (label_width + 26).max(picker.title.chars().count() + 4);
+    let extra = if picker.filter.is_some() { 4 } else { 3 };
     let popup = centered(
         frame.area(),
         width.min(usize::from(u16::MAX)) as u16,
-        (picker.items.len() + 3).min(usize::from(u16::MAX)) as u16,
+        (picker.items.len() + extra).min(usize::from(u16::MAX)) as u16,
     );
-    let visible = usize::from(popup.height.saturating_sub(3)).max(1);
+    let visible = usize::from(popup.height.saturating_sub(extra as u16)).max(1);
     let first = (picker.selected + 1).saturating_sub(visible);
-    let mut lines: Vec<Line> = picker
-        .items
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(visible)
-        .map(|(i, item)| {
-            let line = Line::from(vec![
-                Span::raw(format!(" {:<label_width$}  ", item.label)),
-                Span::styled(item.note, DIM),
-            ]);
-            if i == picker.selected {
-                line.patch_style(Style::new().add_modifier(Modifier::REVERSED))
-            } else {
-                line
-            }
-        })
-        .collect();
-    lines.push(Line::styled(" Enter choose  Esc cancel", DIM));
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(filter) = &picker.filter {
+        lines.push(Line::from(vec![
+            Span::styled(" Filter: ", DIM),
+            Span::raw(format!("{filter}▏")),
+        ]));
+    }
+    lines.extend(
+        shown
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(visible)
+            .map(|(row, &index)| {
+                let item = &picker.items[index];
+                let line = Line::from(vec![
+                    Span::raw(format!(" {:<label_width$}  ", item.label)),
+                    Span::styled(item.note, DIM),
+                ]);
+                if row == picker.selected {
+                    line.patch_style(Style::new().add_modifier(Modifier::REVERSED))
+                } else {
+                    line
+                }
+            }),
+    );
+    if shown.is_empty() {
+        lines.push(Line::styled(" nothing matches", DIM));
+    }
+    lines.push(Line::styled(
+        if picker.filter.is_some() {
+            " Type to filter  Enter choose  Esc cancel"
+        } else {
+            " Enter choose  Esc cancel"
+        },
+        DIM,
+    ));
     frame.render_widget(Clear, popup);
     frame.render_widget(
         Paragraph::new(lines).block(Block::bordered().title(format!(" {} ", picker.title))),
+        popup,
+    );
+}
+
+/// A message in a box of its own, wrapped.
+fn draw_notice(frame: &mut Frame, title: &str, lines: &[String]) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).clamp(20, 78);
+    let inner = usize::from(width.saturating_sub(4)).max(1);
+    let rows: usize = lines
+        .iter()
+        .map(|line| line.chars().count().div_ceil(inner).max(1))
+        .sum();
+    let popup = centered(area, width, (rows + 4).min(usize::from(u16::MAX)) as u16);
+    let mut text: Vec<Line> = lines.iter().map(|l| Line::raw(format!(" {l}"))).collect();
+    text.push(Line::raw(""));
+    text.push(Line::styled(" Any key closes", DIM));
+    frame.render_widget(Clear, popup);
+    frame.render_widget(
+        Paragraph::new(text)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(Block::bordered().title(format!(" {title} "))),
         popup,
     );
 }

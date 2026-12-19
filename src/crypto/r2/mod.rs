@@ -654,11 +654,24 @@ impl Signer for R2Key {
 pub struct R2Verifier {
     client: Client,
     keys: Vec<KeyEntry>,
+    /// The last error of a check made through [`Verifier::verify`], which
+    /// can only pass on its text.
+    last_error: std::cell::RefCell<Option<Error>>,
 }
 
 impl R2Verifier {
     pub fn new(client: Client, keys: Vec<KeyEntry>) -> Self {
-        R2Verifier { client, keys }
+        R2Verifier {
+            client,
+            keys,
+            last_error: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// The error of the last check that failed through
+    /// [`Verifier::verify`], once.
+    pub fn take_error(&self) -> Option<Error> {
+        self.last_error.borrow_mut().take()
     }
 
     /// The entry r2 would verify with: the one a held key names, or one
@@ -706,7 +719,11 @@ impl Verifier for R2Verifier {
         signature: &[u8],
     ) -> Result<bool, String> {
         self.verify_with_r2(alg, key, message, signature)
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                let text = e.to_string();
+                *self.last_error.borrow_mut() = Some(e);
+                text
+            })
     }
 }
 

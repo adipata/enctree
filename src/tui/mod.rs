@@ -3,6 +3,7 @@
 pub mod app;
 pub mod clipboard;
 pub mod editing;
+mod r2;
 mod semantic;
 mod signing;
 pub mod ui;
@@ -22,6 +23,11 @@ pub fn run(mut app: App) -> io::Result<()> {
     let result = (|| {
         while !app.quit {
             terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            // What was announced in the frame just drawn ("waiting for
+            // r2…") is done now, before the next key is read.
+            if app.run_pending() {
+                continue;
+            }
             let Some(key) = read_key()? else { continue };
             if !is_bare_esc(&key) {
                 app.handle_key(key);

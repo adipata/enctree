@@ -495,7 +495,24 @@ impl PickItem {
 pub struct Picker {
     pub title: String,
     pub items: Vec<PickItem>,
+    /// The chosen item, counted among those the filter leaves.
     pub selected: usize,
+    /// For a long list: text typed in the dialog, which keeps the items
+    /// whose label contains it. `None` for a list without a filter.
+    pub filter: Option<String>,
+}
+
+impl Picker {
+    /// The items the filter leaves, by their place in `items`.
+    pub fn shown(&self) -> Vec<usize> {
+        let wanted = self.filter.as_deref().unwrap_or("").to_lowercase();
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| wanted.is_empty() || item.label.to_lowercase().contains(&wanted))
+            .map(|(index, _)| index)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -524,6 +541,11 @@ pub enum Mode {
     Input(Input),
     /// A yes-or-no question in the status line.
     Confirm(Confirm),
+    /// A message too long for the status line; any key closes it.
+    Notice {
+        title: String,
+        lines: Vec<String>,
+    },
 }
 
 pub struct App {
@@ -554,6 +576,9 @@ pub struct App {
     /// files: keys held by a service, such as a token or a PKI.
     #[cfg(feature = "sign")]
     pub signers: Vec<std::rc::Rc<dyn crate::crypto::Signer>>,
+    /// The connection to r2, once its address was given.
+    #[cfg(feature = "r2")]
+    pub r2: super::r2::Session,
 }
 
 fn confidence_note(registry: &Registry, candidate: &Candidate) -> &'static str {
@@ -603,6 +628,8 @@ impl App {
             verifier: Box::new(crate::crypto::software::Software),
             #[cfg(feature = "sign")]
             signers: Vec::new(),
+            #[cfg(feature = "r2")]
+            r2: super::r2::Session::default(),
         }
     }
 
@@ -675,6 +702,7 @@ impl App {
             Mode::Picker(picker) => self.picker_key(key, picker),
             Mode::Input(input) => self.input_key(key, input),
             Mode::Confirm(confirm) => self.confirm_key(key, confirm),
+            Mode::Notice { .. } => {}
         }
     }
 
@@ -886,6 +914,7 @@ impl App {
             title: "Read file as".to_string(),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -932,23 +961,54 @@ impl App {
             title,
             items,
             selected: 0,
+            filter: None,
         });
     }
 
     fn picker_key(&mut self, key: KeyEvent, mut picker: Picker) {
-        let last = picker.items.len().saturating_sub(1);
+        let shown = picker.shown();
+        let last = shown.len().saturating_sub(1);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Esc => return,
+            // In a list with a filter, letters are typed into it.
+            KeyCode::Char('q') if picker.filter.is_none() => return,
             KeyCode::Enter => {
-                if let Some(item) = picker.items.get(picker.selected) {
-                    self.apply(item.action.clone());
+                let chosen = shown
+                    .get(picker.selected)
+                    .map(|&i| picker.items[i].action.clone());
+                match chosen {
+                    // A line that only says something: the list stays.
+                    Some(PickAction::Note) | None if picker.filter.is_some() => {}
+                    Some(action) => {
+                        self.apply(action);
+                        return;
+                    }
+                    None => return,
                 }
-                return;
             }
             KeyCode::Up => picker.selected = picker.selected.saturating_sub(1),
             KeyCode::Down => picker.selected = (picker.selected + 1).min(last),
             KeyCode::Home | KeyCode::PageUp => picker.selected = 0,
             KeyCode::End | KeyCode::PageDown => picker.selected = last,
+            KeyCode::Backspace => {
+                if let Some(filter) = &mut picker.filter {
+                    filter.pop();
+                    picker.selected = 0;
+                }
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(filter) = &mut picker.filter {
+                    filter.clear();
+                    picker.selected = 0;
+                }
+            }
+            KeyCode::Char(c) if !ctrl => {
+                if let Some(filter) = &mut picker.filter {
+                    filter.push(c);
+                    picker.selected = 0;
+                }
+            }
             _ => {}
         }
         self.mode = Mode::Picker(picker);

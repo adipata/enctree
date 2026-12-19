@@ -45,7 +45,7 @@ impl App {
     /// The public keys at hand, to tell which private key a signature
     /// expects.
     #[cfg(feature = "sign")]
-    fn public_keys(&self) -> Vec<Candidate> {
+    pub(super) fn public_keys(&self) -> Vec<Candidate> {
         let mut keys = Vec::new();
         for view in &self.views {
             keys.extend(verify::keys(&view.doc, &view.doc.source.name()));
@@ -125,6 +125,21 @@ impl App {
             "Sign with the private key in a file…",
             PickAction::SignKeyFile,
         ));
+        // Keys that r2 holds, for each signature that can be made.
+        #[cfg(feature = "r2")]
+        {
+            let signable: Vec<usize> = (0..targets.len())
+                .filter(|&t| targets[t].alg.is_ok())
+                .collect();
+            for &t in &signable {
+                let label = if signable.len() == 1 {
+                    "Sign with a key in r2…".to_string()
+                } else {
+                    format!("Sign {} with a key in r2…", targets[t].what)
+                };
+                items.push(PickItem::new(label, PickAction::R2SignKeys { target: t }));
+            }
+        }
         if let Some(problem) = problems.first() {
             self.message = Some(problem.clone());
         }
@@ -132,6 +147,7 @@ impl App {
             title: "Sign again: choose a key".to_string(),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -170,23 +186,40 @@ impl App {
                 return;
             }
         };
+        let key = sign::candidate(signer);
+        self.place_signature(&target, &at, content, signer.name(), &fit, key, None);
+    }
+
+    /// Puts a new signature in place of the old one and checks it with
+    /// the signer's key, if there is one: a signature that verifies is no
+    /// longer reported as stale. `service` checks in place of the
+    /// program's own verifier.
+    #[cfg(feature = "sign")]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_signature(
+        &mut self,
+        target: &verify::Target,
+        at: &edit::TreePath,
+        content: Vec<u8>,
+        name: &str,
+        fit: &Fit,
+        key: Option<Candidate>,
+        service: Option<&dyn crate::crypto::Verifier>,
+    ) -> bool {
         if !self.run_edit(EditOp::SetValue {
             at: at.clone(),
             content,
         }) {
-            return;
+            return false;
         }
-        let name = signer.name();
-        let mut message = match &fit {
+        let mut message = match fit {
             // The warning first: the status line may cut the rest.
             Fit::Other(expected) => {
                 format!("signed with {name}, NOT the expected key ({expected})")
             }
             Fit::Expected(_) | Fit::Unknown => format!("signed {} with {name}", target.what),
         };
-        // The new signature is checked with the signer's own public key:
-        // a signature that verifies is no longer reported as stale.
-        if let Some(key) = sign::candidate(signer) {
+        if let Some(key) = key {
             let App {
                 registry,
                 views,
@@ -194,11 +227,12 @@ impl App {
                 verifier,
                 ..
             } = self;
+            let verifier = service.unwrap_or(verifier.as_ref());
             let doc: &mut Document = &mut views[*active].doc;
             let signed =
-                edit::node_at(doc, &at).and_then(|node| sign::target_at(doc, &node.hosts, node.id));
+                edit::node_at(doc, at).and_then(|node| sign::target_at(doc, &node.hosts, node.id));
             if let Some(signed) = signed {
-                let outcome = verify::check_target(verifier.as_ref(), &signed, &[key]);
+                let outcome = verify::check_target(verifier, &signed, &[key]);
                 if outcome.ok != Some(true) {
                     message = format!("{}: {}", message, outcome.message);
                 }
@@ -206,6 +240,7 @@ impl App {
             }
         }
         self.message = Some(message);
+        true
     }
 
     #[cfg(not(feature = "sign"))]

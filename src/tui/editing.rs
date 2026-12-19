@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::app::{App, DocView, Mode, PickItem, Picker};
+use super::r2::R2Job;
 use crate::core::{
     Document, FormatId, InterpChoice, NodeId, NodePath, Origin, Severity, Source, Value,
 };
@@ -79,6 +80,28 @@ pub(super) enum PickAction {
     /// Ask for a file with a private key to sign with.
     #[cfg_attr(not(feature = "sign"), allow(dead_code))]
     SignKeyFile,
+    /// A line that only says something.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    Note,
+    /// List the keys in r2 that can make the signature of this target.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2SignKeys {
+        target: usize,
+    },
+    /// Sign this target with the key r2 knows by this reference.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2Sign {
+        target: usize,
+        reference: String,
+    },
+    /// List the keys in r2 that can check the signatures of the file.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2VerifyKeys,
+    /// Check the signatures of the file with this key in r2.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2Verify {
+        reference: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,12 +137,23 @@ pub(super) struct Clip {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Purpose {
-    Edit { at: TreePath, kind: EditorKind },
+    Edit {
+        at: TreePath,
+        kind: EditorKind,
+    },
     Open,
     KeyFile,
     SignKeyFile,
+    /// Where r2's API listens.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2Url,
+    /// The API key r2 printed when its API was started.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2ApiKey,
     SaveAs,
-    PemLabel { path: PathBuf },
+    PemLabel {
+        path: PathBuf,
+    },
     Load,
     Write,
 }
@@ -600,6 +634,7 @@ impl App {
             title: format!("Problems ({})", items.len()),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -702,6 +737,7 @@ impl App {
             title: format!("Edit {} as", format.type_name(layer, node.id)),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -839,6 +875,7 @@ impl App {
             title,
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -918,6 +955,7 @@ impl App {
             title: "Copy as".to_string(),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -1148,6 +1186,7 @@ impl App {
             title: "New file".to_string(),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -1237,6 +1276,7 @@ impl App {
             title: format!("Save {} as", path.display()),
             items,
             selected,
+            filter: None,
         });
     }
 
@@ -1369,6 +1409,7 @@ impl App {
             title: format!("Load {}", path.display()),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -1418,6 +1459,7 @@ impl App {
             title: format!("Write to {}", path.display()),
             items,
             selected: 0,
+            filter: None,
         });
     }
 
@@ -1483,6 +1525,13 @@ impl App {
             PickAction::KeyFile => self.ask_key_file(),
             PickAction::Sign { target, signer } => self.sign_with(target, signer),
             PickAction::SignKeyFile => self.ask_sign_key_file(),
+            PickAction::Note => {}
+            PickAction::R2SignKeys { target } => self.r2_start(R2Job::SignKeys { target }),
+            PickAction::R2Sign { target, reference } => {
+                self.r2_start(R2Job::Sign { target, reference });
+            }
+            PickAction::R2VerifyKeys => self.r2_start(R2Job::VerifyKeys),
+            PickAction::R2Verify { reference } => self.r2_start(R2Job::Verify { reference }),
             PickAction::Write(path, bytes) => {
                 self.message = Some(match write_atomic(&path, &bytes) {
                     Ok(()) => format!("wrote {} ({})", path.display(), plural(bytes.len(), "byte")),
@@ -1631,6 +1680,14 @@ impl App {
                     Ok(()) => None,
                     Err(message) => refuse(input, message),
                 }
+            }
+            Purpose::R2Url => match self.r2_set_url(&input.text) {
+                Ok(()) => None,
+                Err(message) => refuse(input, message),
+            },
+            Purpose::R2ApiKey => {
+                self.r2_set_api_key(&input.text);
+                None
             }
             Purpose::SaveAs => {
                 let path = typed_path(&input.text)?;

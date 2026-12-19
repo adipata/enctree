@@ -244,9 +244,9 @@ fn a_self_signed_certificate_is_signed_with_its_key_in_another_tab() {
         ),
         "{items:#?}"
     );
-    assert_eq!(
-        items.last().unwrap(),
-        "Sign with the private key in a file…"
+    assert!(
+        items.contains(&"Sign with the private key in a file…".to_string()),
+        "{items:#?}"
     );
     s.pick("✓ Sign");
     assert!(
@@ -277,7 +277,14 @@ fn an_issued_certificate_is_signed_with_the_issuers_key() {
     s.char('s');
     let items = picker(&s);
     // The leaf's own RSA key cannot make an ECDSA signature.
-    assert_eq!(items.len(), 2, "{items:#?}");
+    assert_eq!(
+        items
+            .iter()
+            .filter(|i| i.contains("private key in untitled"))
+            .count(),
+        1,
+        "{items:#?}"
+    );
     assert!(
         items[0].starts_with(
             "✓ Sign signature over tbsCertificate (ecdsa-with-SHA256) with the P-256 private key"
