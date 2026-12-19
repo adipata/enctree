@@ -32,7 +32,12 @@ impl Url {
             None => text,
         };
         let authority = rest.trim_end_matches('/');
-        if authority.is_empty() || authority.contains(['/', '?', '#', '@', ' ']) {
+        if authority.is_empty()
+            || authority.contains(['/', '?', '#', '@'])
+            || authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
             return Err("the address is http://host:port, without a path".to_string());
         }
         // `[::1]:7272`, `127.0.0.1:7272`, `localhost`.

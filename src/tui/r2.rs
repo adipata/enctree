@@ -128,7 +128,9 @@ mod with_r2 {
         }
 
         pub(in crate::tui) fn r2_set_api_key(&mut self, text: &str) {
-            let key = text.trim();
+            // What cannot be in a header is not a key.
+            let key: String = text.chars().filter(|c| c.is_ascii_graphic()).collect();
+            let key = key.as_str();
             if key.is_empty() {
                 self.r2.waiting = None;
                 return;
