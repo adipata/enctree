@@ -72,10 +72,24 @@ pub(super) enum PickAction {
     KeyFile,
     /// Sign the signature target at this index with the signer at that
     /// one, both in the order `App::sign` lists them.
+    /// `switch` names another algorithm for the structure to carry.
     #[cfg_attr(not(feature = "sign"), allow(dead_code))]
     Sign {
         target: usize,
         signer: usize,
+        switch: Option<String>,
+    },
+    /// List the algorithms this signer can make for this target.
+    #[cfg_attr(not(feature = "sign"), allow(dead_code))]
+    SignAlgs {
+        target: usize,
+        signer: usize,
+    },
+    /// List the keys at hand that can sign this target under some
+    /// algorithm, each leading on to the list of its algorithms.
+    #[cfg_attr(not(feature = "sign"), allow(dead_code))]
+    SignOther {
+        target: usize,
     },
     /// Ask for a file with a private key to sign with.
     #[cfg_attr(not(feature = "sign"), allow(dead_code))]
@@ -85,14 +99,24 @@ pub(super) enum PickAction {
     Note,
     /// List the keys in r2 that can make the signature of this target.
     #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    /// With `other`, every key leads on to the list of its algorithms.
     R2SignKeys {
         target: usize,
+        other: bool,
     },
-    /// Sign this target with the key r2 knows by this reference.
+    /// List the algorithms this key in r2 can make for this target.
+    #[cfg_attr(not(feature = "r2"), allow(dead_code))]
+    R2SignAlgs {
+        target: usize,
+        reference: String,
+    },
+    /// Sign this target with the key r2 knows by this reference;
+    /// `switch` names another algorithm for the structure to carry.
     #[cfg_attr(not(feature = "r2"), allow(dead_code))]
     R2Sign {
         target: usize,
         reference: String,
+        switch: Option<String>,
     },
     /// List the keys in r2 that can check the signatures of the file.
     #[cfg_attr(not(feature = "r2"), allow(dead_code))]
@@ -419,12 +443,24 @@ impl App {
     /// Applies an operation to the active document and records it for
     /// undo. Returns whether it applied; the reason it did not is shown.
     pub(super) fn run_edit(&mut self, op: EditOp) -> bool {
-        self.edit_with(in_place_target(&op), |editor, view| {
-            let applied = editor.apply(&mut view.doc, &op)?;
-            view.history.record(applied.inverse.clone());
-            Ok(Some(applied))
+        self.run_edits(std::slice::from_ref(&op))
+    }
+
+    /// Applies operations that make one action: an undo takes them back
+    /// together. Stops at the first that fails.
+    pub(super) fn run_edits(&mut self, ops: &[EditOp]) -> bool {
+        ops.iter().enumerate().all(|(index, op)| {
+            self.edit_with(in_place_target(op), |editor, view| {
+                let applied = editor.apply(&mut view.doc, op)?;
+                if index == 0 {
+                    view.history.record(applied.inverse.clone());
+                } else {
+                    view.history.record_linked(applied.inverse.clone());
+                }
+                Ok(Some(applied))
+            })
+            .is_some()
         })
-        .is_some()
     }
 
     /// Runs something that changes the document and brings the view up to
@@ -469,7 +505,19 @@ impl App {
         }
     }
 
+    /// `u` and `U`: takes back the last action, or applies it again.
+    /// An action made of several operations, such as signing under
+    /// another algorithm, goes as one.
     fn undo(&mut self, redo: bool) {
+        loop {
+            self.undo_step(redo);
+            if !self.view().is_some_and(|view| view.history.more()) {
+                break;
+            }
+        }
+    }
+
+    fn undo_step(&mut self, redo: bool) {
         let Some(view) = self.view() else { return };
         let next = if redo {
             view.history.next_redo()
@@ -1523,12 +1571,29 @@ impl App {
             PickAction::ToggleBit { at, bit } => self.toggle_bit(at, bit),
             PickAction::NamedValue { at, value } => self.set_named_value(at, value),
             PickAction::KeyFile => self.ask_key_file(),
-            PickAction::Sign { target, signer } => self.sign_with(target, signer),
+            PickAction::Sign {
+                target,
+                signer,
+                switch,
+            } => self.sign_with(target, signer, switch.as_deref()),
+            PickAction::SignAlgs { target, signer } => self.sign_algs(target, signer),
+            PickAction::SignOther { target } => self.sign_other(target),
             PickAction::SignKeyFile => self.ask_sign_key_file(),
             PickAction::Note => {}
-            PickAction::R2SignKeys { target } => self.r2_start(R2Job::SignKeys { target }),
-            PickAction::R2Sign { target, reference } => {
-                self.r2_start(R2Job::Sign { target, reference });
+            PickAction::R2SignKeys { target, other } => {
+                self.r2_start(R2Job::SignKeys { target, other });
+            }
+            PickAction::R2SignAlgs { target, reference } => self.r2_sign_algs(target, &reference),
+            PickAction::R2Sign {
+                target,
+                reference,
+                switch,
+            } => {
+                self.r2_start(R2Job::Sign {
+                    target,
+                    reference,
+                    switch,
+                });
             }
             PickAction::R2VerifyKeys => self.r2_start(R2Job::VerifyKeys),
             PickAction::R2Verify { reference } => self.r2_start(R2Job::Verify { reference }),

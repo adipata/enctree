@@ -1,14 +1,18 @@
 //! Signing a changed structure again: a certificate, a certification
 //! request or a CRL, a JWS, a COSE_Sign1, COSE_Sign or COSE_Mac0 gets a
 //! new signature or MAC over what it protects as it is now, with the
-//! algorithm the structure names.
+//! algorithm the structure names, or with another one that is written
+//! into it first (`switch`).
 //!
 //! Who makes the signature is behind [`Signer`] (in [`crate::crypto`],
 //! beside the [`crate::crypto::Verifier`] that checks it). [`Pkcs8Key`]
 //! is a private key from a PKCS#8 file; a key on a token (PKCS#11) or a
 //! remote signing service is another implementation of the trait.
 
+mod switch;
+
 pub use crate::crypto::{Pkcs8Key, Signer};
+pub use switch::{Choice, choices, switch};
 
 use crate::core::{Document, NodeId};
 use crate::crypto::Key;

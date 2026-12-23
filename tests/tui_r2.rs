@@ -347,13 +347,16 @@ fn a_certificate_is_signed_with_the_issuers_key_in_r2() {
     list_r2_keys(&mut s, &mock);
     assert_eq!(title(&s), format!("Sign with a key in r2 ({})", mock.url));
     let items = picker(&s);
-    // Only private EC keys, the issuer's first; then what is left out.
+    // The private EC keys, the issuer's first; then the keys of another
+    // type, which would change the algorithm; then what is left out.
     assert_eq!(
         items,
         [
             "✓ mem:ca:priv  (EC p256)",
             "✓ mem:odd \"label\" \\ é:priv  (EC p256)",
             "! mem:big:priv  (EC p521)",
+            "  mem:leaf:priv  (RSA 2048)…",
+            "  mem:ed:priv  (EdDSA ed25519)…",
             "prodhsm is left out: not logged in. Run `login prodhsm` in r2.",
             "r2 is still reading the keys of bigtoken: the list may grow.",
         ]
@@ -411,7 +414,7 @@ fn each_algorithm_is_asked_of_r2_in_its_own_way() {
     let mut s = Screen::with(|r| vec![open(r, PSS)]);
     change(&mut s);
     list_r2_keys(&mut s, &mock);
-    assert_eq!(picker(&s), ["✓ mem:leaf:priv  (RSA 2048)"]);
+    assert_eq!(picker(&s)[0], "✓ mem:leaf:priv  (RSA 2048)");
     s.pick("✓ mem:leaf");
     s.wait();
     verifies(&mut s, "self-signed");
@@ -748,7 +751,7 @@ fn jws_and_cose_are_signed_with_keys_in_r2() {
     s.key(KeyCode::Enter);
     s.enter("jane");
     list_r2_keys(&mut s, &mock);
-    assert_eq!(picker(&s), ["  mem:hs:secret  (secret 512)"]);
+    assert_eq!(picker(&s)[0], "  mem:hs:secret  (secret 512)");
     s.key(KeyCode::Enter);
     s.wait();
     assert!(
@@ -796,14 +799,90 @@ fn jws_and_cose_are_signed_with_keys_in_r2() {
     assert_eq!(s.doc().buffer.len(), sample.len());
     verifies(&mut s, "the public key in");
 
-    // JWS ES256 names P-256: the P-521 key is not offered.
+    // JWS ES256 names P-256: the P-521 key would change the algorithm.
     let mut s = Screen::with(|r| vec![open(r, include_bytes!("data/es256-jwk.jws"))]);
     list_r2_keys(&mut s, &mock);
     let items = picker(&s);
-    assert!(!items.iter().any(|i| i.contains("mem:big")), "{items:#?}");
+    assert!(
+        items.contains(&"  mem:big:priv  (EC p521)…".to_string()),
+        "{items:#?}"
+    );
     assert!(
         items.iter().any(|i| i.contains("mem:ca:priv")),
         "{items:#?}"
     );
+    mock.assert_clean();
+}
+
+#[test]
+fn a_key_of_another_type_in_r2_changes_the_algorithm() {
+    let mock = Mock::start(keys());
+    // A self-signed EC certificate, signed with an RSA key that r2 holds.
+    let mut s = Screen::with(|r| vec![open(r, CA), open(r, LEAF_PUB)]);
+    let original = s.doc().buffer.clone();
+    list_r2_keys(&mut s, &mock);
+    s.pick("  mem:leaf:priv  (RSA 2048)…");
+    // The algorithms come from the list r2 gave: nothing more is asked.
+    assert_eq!(
+        title(&s),
+        "Sign with the RSA 2048 key mem:leaf:priv in r2: choose the algorithm"
+    );
+    assert_eq!(picker(&s)[0], "sha256WithRSAEncryption");
+    assert!(mock.bodies("/v1/sign").is_empty());
+    s.pick("RSASSA-PSS with SHA-384");
+    s.wait();
+    assert!(
+        s.status()
+            .starts_with(" now RSASSA-PSS with SHA-384: signed with the RSA 2048 key"),
+        "{}",
+        s.status()
+    );
+    // The digest is that of the body with the new algorithm in it.
+    let signs = mock.bodies("/v1/sign");
+    assert_eq!(signs.len(), 1);
+    assert_eq!(signs[0].member_text("key"), Some("mem:leaf:priv"));
+    assert_eq!(signs[0].member_text("mechanism"), Some("pss"));
+    assert_eq!(params(&signs[0]).member_text("hash"), Some("sha384"));
+    assert_eq!(data(&signs[0]).len(), 48);
+    assert_eq!(stale(s.doc()), 0);
+    s.char('V');
+    assert!(
+        picker(&s)[0].starts_with("✓ signature over tbsCertificate (id-RSASSA-PSS)"),
+        "{:#?}",
+        picker(&s)
+    );
+    s.key(KeyCode::Esc);
+    s.char('u');
+    assert_eq!(s.doc().buffer, original);
+    mock.assert_clean();
+
+    // With "under another algorithm", every key leads to its algorithms:
+    // the issuer's own key signs with another hash.
+    let mut s = Screen::with(|r| vec![open(r, CA)]);
+    s.char('s');
+    s.pick("Sign with a key in r2, under another algorithm…");
+    s.enter(&mock.url);
+    s.wait();
+    let items = picker(&s);
+    assert!(items[..5].iter().all(|i| i.ends_with('…')), "{items:#?}");
+    s.pick("  mem:ca:priv");
+    assert_eq!(
+        picker(&s),
+        [
+            "ecdsa-with-SHA256",
+            "ecdsa-with-SHA384",
+            "ecdsa-with-SHA512",
+            "ecdsa-with-SHA224",
+            "ecdsa-with-SHA1"
+        ]
+    );
+    s.pick("ecdsa-with-SHA384");
+    s.wait();
+    assert!(
+        s.status().starts_with(" now ecdsa-with-SHA384: signed"),
+        "{}",
+        s.status()
+    );
+    verifies(&mut s, "self-signed");
     mock.assert_clean();
 }

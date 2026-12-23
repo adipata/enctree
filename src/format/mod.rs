@@ -243,6 +243,14 @@ pub trait Format: Sync {
     fn encode(&self, doc: &Document, overrides: &ContentOverrides, fresh: bool, out: &mut Vec<u8>);
     /// Nodes whose content may hold a nested document.
     fn embed_sites(&self, doc: &Document) -> Vec<EmbedSite>;
+    /// Whether a node carries a document depends on where it stands
+    /// among the others, as the segments of a compact JWS do. An
+    /// element decoded on its own, as a changed one is, may then be
+    /// read otherwise than in its place: after an edit, what
+    /// `embed_sites` no longer lists is dropped.
+    fn sites_by_position(&self) -> bool {
+        false
+    }
     /// Type shown in the tree, e.g. `SEQUENCE` or `[0]`.
     fn type_name(&self, doc: &Document, id: NodeId) -> String;
     /// Header fields for the detail pane, as name and value.

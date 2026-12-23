@@ -13,10 +13,16 @@ use super::app::App;
 /// Something to ask of r2.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum R2Job {
-    /// List the keys that can make the signature of this target.
-    SignKeys { target: usize },
-    /// Make the signature of this target with this key.
-    Sign { target: usize, reference: String },
+    /// List the keys that can make the signature of this target. With
+    /// `other`, under any algorithm the structure can name.
+    SignKeys { target: usize, other: bool },
+    /// Make the signature of this target with this key; `switch` names
+    /// another algorithm for the structure to carry.
+    Sign {
+        target: usize,
+        reference: String,
+        switch: Option<String>,
+    },
     /// List the keys that can check the signatures of the file.
     VerifyKeys,
     /// Check the signatures of the file with this key.
@@ -32,6 +38,8 @@ impl App {
     }
 
     pub(super) fn r2_set_api_key(&mut self, _text: &str) {}
+
+    pub(super) fn r2_sign_algs(&mut self, _target: usize, _reference: &str) {}
 
     /// Does what was announced in the frame just drawn. Whether there
     /// was something to do.
@@ -168,8 +176,12 @@ mod with_r2 {
                 return true;
             };
             let result = match &job {
-                R2Job::SignKeys { target } => self.r2_sign_keys(&client, *target),
-                R2Job::Sign { target, reference } => self.r2_sign(&client, *target, reference),
+                R2Job::SignKeys { target, other } => self.r2_sign_keys(&client, *target, *other),
+                R2Job::Sign {
+                    target,
+                    reference,
+                    switch,
+                } => self.r2_sign(&client, *target, reference, switch.as_deref()),
                 R2Job::VerifyKeys => self.r2_verify_keys(&client),
                 R2Job::Verify { reference } => self.r2_verify(&client, reference),
             };
@@ -208,9 +220,10 @@ mod with_r2 {
                 && !candidates.is_empty()
             {
                 let action = |reference: &String| match &job {
-                    R2Job::Sign { target, .. } => Some(PickAction::R2Sign {
+                    R2Job::Sign { target, switch, .. } => Some(PickAction::R2Sign {
                         target: *target,
                         reference: reference.clone(),
+                        switch: switch.clone(),
                     }),
                     R2Job::Verify { .. } => Some(PickAction::R2Verify {
                         reference: reference.clone(),
@@ -273,42 +286,77 @@ mod with_r2 {
             });
         }
 
-        fn r2_sign_keys(&mut self, client: &Client, target: usize) -> Result<(), Error> {
+        fn r2_sign_keys(
+            &mut self,
+            client: &Client,
+            target: usize,
+            other: bool,
+        ) -> Result<(), Error> {
             let Some(view) = self.view() else {
                 return Ok(());
             };
             let Some(signed) = sign::targets(&view.doc).into_iter().nth(target) else {
                 return Ok(());
             };
-            let Ok(alg) = &signed.alg else { return Ok(()) };
             let list = client.keys(None)?;
+            let Some(view) = self.view() else {
+                return Ok(());
+            };
             let public = self.public_keys();
-            let mut usable: Vec<(Fit, &KeyEntry)> = list
+            // Rank 0 to 2: keys that make the signature as it is, the
+            // expected key first. Rank 3: keys of another type, which
+            // lead on to the algorithms they can make.
+            let mut usable: Vec<(u8, &KeyEntry)> = list
                 .keys
                 .iter()
-                .map(|entry| (R2Key::new(client.clone(), entry.clone()), entry))
-                .filter(|(signer, entry)| entry.signs(alg) && sign::can_sign(&signed, signer))
-                .map(|(signer, entry)| (sign::fit(&signed, &signer, &public), entry))
+                .filter_map(|entry| {
+                    let signer = R2Key::new(client.clone(), entry.clone());
+                    let direct = !other
+                        && signed.alg.as_ref().is_ok_and(|alg| entry.signs(alg))
+                        && sign::can_sign(&signed, &signer);
+                    if direct {
+                        return Some((
+                            match sign::fit(&signed, &signer, &public) {
+                                Fit::Expected(_) => 0,
+                                Fit::Unknown => 1,
+                                Fit::Other(_) => 2,
+                            },
+                            entry,
+                        ));
+                    }
+                    let choices = sign::choices(&view.doc, &signed, &signer);
+                    choices
+                        .iter()
+                        .any(|choice| entry.signs(&choice.alg))
+                        .then_some((3, entry))
+                })
                 .collect();
-            // The expected key first, a key known to be another last.
-            usable.sort_by_key(|(fit, _)| match fit {
-                Fit::Expected(_) => 0,
-                Fit::Unknown => 1,
-                Fit::Other(_) => 2,
-            });
+            usable.sort_by_key(|(rank, _)| *rank);
             let items = usable
                 .into_iter()
-                .map(|(fit, entry)| {
-                    let (mark, note) = match fit {
-                        Fit::Expected(_) => ('✓', "the expected key"),
-                        Fit::Unknown => (' ', ""),
-                        Fit::Other(_) => ('!', "not the expected key"),
+                .map(|(rank, entry)| {
+                    let (mark, note) = match rank {
+                        0 => ('✓', "the expected key"),
+                        2 => ('!', "not the expected key"),
+                        3 if !other => (' ', "a key of another type: changes the algorithm"),
+                        _ => (' ', ""),
                     };
+                    let reference = entry.reference.clone();
                     let mut item = PickItem::new(
-                        format!("{mark} {}  ({})", entry.reference, entry.kind()),
-                        PickAction::R2Sign {
-                            target,
-                            reference: entry.reference.clone(),
+                        format!(
+                            "{mark} {}  ({}){}",
+                            entry.reference,
+                            entry.kind(),
+                            if rank == 3 { "…" } else { "" }
+                        ),
+                        if rank == 3 {
+                            PickAction::R2SignAlgs { target, reference }
+                        } else {
+                            PickAction::R2Sign {
+                                target,
+                                reference,
+                                switch: None,
+                            }
                         },
                     );
                     item.note = note;
@@ -327,20 +375,43 @@ mod with_r2 {
             Ok(())
         }
 
+        /// Lists the algorithms a key of the last list can make for a
+        /// target. Nothing is asked of r2.
+        pub(in crate::tui) fn r2_sign_algs(&mut self, target: usize, reference: &str) {
+            let (Some(view), Some(client)) = (self.view(), self.r2.client.clone()) else {
+                return;
+            };
+            let signed = sign::targets(&view.doc).into_iter().nth(target);
+            let entry = self.r2.keys.iter().find(|k| k.reference == reference);
+            let (Some(signed), Some(entry)) = (signed, entry.cloned()) else {
+                self.message = Some("the file or the keys changed; press s again".to_string());
+                return;
+            };
+            let signer = R2Key::new(client, entry.clone());
+            let choices = sign::choices(&view.doc, &signed, &signer)
+                .into_iter()
+                .filter(|choice| entry.signs(&choice.alg))
+                .collect();
+            let reference = reference.to_string();
+            self.alg_picker(signer.name(), choices, |name| PickAction::R2Sign {
+                target,
+                reference: reference.clone(),
+                switch: Some(name),
+            });
+        }
+
         fn r2_sign(
             &mut self,
             client: &Client,
             target: usize,
             reference: &str,
+            switch: Option<&str>,
         ) -> Result<(), Error> {
             let Some(view) = self.view() else {
                 return Ok(());
             };
             let Some(signed) = sign::targets(&view.doc).into_iter().nth(target) else {
                 self.message = Some("the file changed; press s again".to_string());
-                return Ok(());
-            };
-            let Ok(alg) = signed.alg.clone() else {
                 return Ok(());
             };
             let node = NodePath {
@@ -359,6 +430,22 @@ mod with_r2 {
                 .find(|k| k.reference == reference)
                 .cloned();
             let signer = entry.clone().map(|entry| R2Key::new(client.clone(), entry));
+            // Under another algorithm, the structure names it first and
+            // the signature is over the result.
+            let (edits, signed) = match (&signer, switch) {
+                (Some(signer), _) => self
+                    .sign_plan(&signed, &at, signer, switch)
+                    .map_err(Error::Request)?,
+                (None, None) => (Vec::new(), signed),
+                (None, Some(_)) => {
+                    return Err(Error::Request(format!(
+                        "{reference} is not in the list r2 gave; list the keys again"
+                    )));
+                }
+            };
+            let Ok(alg) = signed.alg.clone() else {
+                return Ok(());
+            };
             let fit = match &signer {
                 Some(signer) => sign::fit(&signed, signer, &self.public_keys()),
                 None => Fit::Unknown,
@@ -377,14 +464,26 @@ mod with_r2 {
                 .filter(|c| self.verifier.supports(&alg, &c.key));
             match (public, entry) {
                 (Some(key), _) => {
-                    self.place_signature(&signed, &at, content, &name, &fit, Some(key), None);
+                    self.place_signature(
+                        &signed,
+                        &at,
+                        edits,
+                        content,
+                        switch,
+                        &name,
+                        &fit,
+                        Some(key),
+                        None,
+                    );
                 }
                 (None, Some(entry)) if entry.verifies(&alg) => {
                     let service = R2Verifier::new(client.clone(), vec![entry]);
                     self.place_signature(
                         &signed,
                         &at,
+                        edits,
                         content,
+                        switch,
                         &name,
                         &fit,
                         Some(held(reference)),
@@ -392,7 +491,9 @@ mod with_r2 {
                     );
                 }
                 _ => {
-                    self.place_signature(&signed, &at, content, &name, &fit, None, None);
+                    self.place_signature(
+                        &signed, &at, edits, content, switch, &name, &fit, None, None,
+                    );
                 }
             }
             Ok(())

@@ -574,6 +574,13 @@ impl Registry {
             .iter()
             .map(|h| (h.node, h.format))
             .collect();
+        // What the format itself says carries a document, as the layer
+        // is now. A changed element is decoded on its own before it is
+        // put in place, where the format may have taken it for another
+        // (the signature of a compact JWS, alone, looks like a header).
+        let own: Option<Vec<NodeId>> = format
+            .sites_by_position()
+            .then(|| format.embed_sites(doc).iter().map(|s| s.node).collect());
         let stale: Vec<NodeId> = doc
             .live()
             .filter(|(id, node)| {
@@ -584,7 +591,14 @@ impl Registry {
                             *format != e.doc.format
                                 && matches!(e.origin, Origin::Interpreter | Origin::Suggested)
                         }
-                        None => e.origin == Origin::Interpreter,
+                        None => {
+                            e.origin == Origin::Interpreter
+                                // An emptied document stays: an undo
+                                // fills it again.
+                                || (e.origin == Origin::Wrapper
+                                    && !e.doc.roots.is_empty()
+                                    && own.as_ref().is_some_and(|own| !own.contains(id)))
+                        }
                     })
             })
             .map(|(id, _)| id)

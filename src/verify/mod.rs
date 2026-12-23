@@ -58,6 +58,33 @@ pub struct Target {
     /// The curve the algorithm asks of an ECDSA key, where it names one
     /// (JOSE `ES256`, COSE `ESP256`).
     pub curve: Option<Curve>,
+    /// Where the structure names the algorithm, for the structures
+    /// that can be signed again under another one.
+    pub naming: Option<Naming>,
+}
+
+/// Where a structure names the algorithm of a signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Naming {
+    /// The AlgorithmIdentifiers of a certificate, a request or a CRL,
+    /// in the layer of the signature: the one beside the signature and,
+    /// where there is one, its copy in the signed body. They agree.
+    X509(Vec<NodeId>),
+    /// The `alg` of a JWS.
+    Jose(AlgAt),
+    /// Label 1 of a COSE structure. A MAC stays a MAC and a signature
+    /// a signature: the structure around it says which it is.
+    Cose { at: AlgAt, mac: bool },
+}
+
+/// Where a header names the algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlgAt {
+    /// In the protected header: the node that holds that header,
+    /// encoded.
+    Sealed(NodeId),
+    /// In a header that is part of the layer: the value itself.
+    Open(NodeId),
 }
 
 /// How a signature is held by the node it is in.
@@ -292,6 +319,11 @@ impl<'a> Typed<'a> {
             digest: None,
             place: Some(Place::BitString),
             curve: None,
+            naming: Some(Naming::X509(
+                std::iter::once(algorithm)
+                    .chain(self.child(body_node, "signature"))
+                    .collect(),
+            )),
         };
         match body {
             // A self-signed certificate names its own key.
@@ -367,6 +399,7 @@ impl<'a> Typed<'a> {
             digest: None,
             place: None,
             curve: None,
+            naming: None,
         };
         match attributes {
             // The attributes are signed as the SET they are, not under
@@ -740,6 +773,10 @@ fn cose_target(
         .and_then(|der| key_of_certificate(&der, " in x5chain"))
         .into_iter()
         .collect();
+    let at = match &inner {
+        Some(d) if cose::get(d, d.roots[0], 1).is_some() => Some(AlgAt::Sealed(protected)),
+        _ => cose::get(doc, unprotected, 1).map(AlgAt::Open),
+    };
     Some(Target {
         hosts: hosts.to_vec(),
         node: signature,
@@ -759,6 +796,10 @@ fn cose_target(
             Some(-52) => Some(Curve::P521),
             _ => None,
         },
+        naming: at.map(|at| Naming::Cose {
+            at,
+            mac: context.starts_with("MAC"),
+        }),
     })
 }
 
@@ -801,6 +842,7 @@ fn jws_target(
     protected: &[u8],
     payload: &[u8],
     unprotected: Option<NodeId>,
+    holder: Option<NodeId>,
 ) -> Target {
     // The protected header, decoded on its own.
     let sealed = Base64Url
@@ -820,6 +862,15 @@ fn jws_target(
     };
     let text = |name: &str| find(name).and_then(|(d, id)| jose::text(d, id));
     let alg = text("alg");
+    // Where the algorithm is named: the protected header comes first.
+    let named = |d: &Document, object: NodeId| {
+        jose::member(d, object, "alg").filter(|&m| jose::text(d, m).is_some())
+    };
+    let naming = match (&sealed, holder) {
+        (Some(d), Some(holder)) if named(d, d.roots[0]).is_some() => Some(AlgAt::Sealed(holder)),
+        _ => unprotected.and_then(|u| named(doc, u)).map(AlgAt::Open),
+    }
+    .map(Naming::Jose);
     let mut own = Vec::new();
     if let Some((d, key)) = find("jwk") {
         own.extend(jwk(d, key, " in the header"));
@@ -851,6 +902,7 @@ fn jws_target(
             Some("ES512") => Some(Curve::P521),
             _ => None,
         },
+        naming,
     }
 }
 
@@ -923,6 +975,7 @@ pub fn targets(doc: &Document) -> Vec<Target> {
                             layer.content(*header),
                             layer.content(*payload),
                             None,
+                            Some(*header),
                         ));
                     }
                 }
@@ -949,6 +1002,7 @@ pub fn targets(doc: &Document) -> Vec<Target> {
                                 content(holder, "protected"),
                                 payload,
                                 jose::member(layer, holder, "header"),
+                                jose::member(layer, holder, "protected"),
                             ));
                         }
                     }

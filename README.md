@@ -47,8 +47,9 @@ The format is detected when a file is opened, and you can always choose another 
 - **Search** over names, types, values, OID names and hex bytes.
 - **OID names**, built in and from your own file.
 
-`enctree` is not a signing tool. Editing a signed structure invalidates its signature, and the tool
-tells you so. It does not sign again.
+`enctree` is not a CA. Editing a signed structure invalidates its signature, and the tool tells you
+so. `s` signs it again with a key you give ([Signing again](#signing-again)); it issues nothing and
+decides nothing about names, validity or extensions.
 
 ## Install
 
@@ -266,13 +267,41 @@ symmetric COSE_Key for a MAC.
 enctree leaf.pem issuer.pem issuer-key.pem
 ```
 
-Only keys that can make the signature are listed. The key the structure expects comes first, marked
+The keys that can make the signature as it is come first. The key the structure expects is marked
 `✓`: the issuer's, when its certificate is open, or the certificate's own when it is self-signed. A
 key known to be another one is marked `!`. The new signature is verified at once, and `u` takes it
 back. RSA (PKCS#1 v1.5 and PSS), ECDSA on P-256, P-384 and P-521, and Ed25519 keys can sign, with
 SHA-1, SHA-224, SHA-256, SHA-384 and SHA-512; secret keys make HMACs. Where the algorithm names a
 curve (JOSE `ES256`), only keys on that curve are listed. Encrypted PKCS#8 files are not read:
 decrypt them first (`openssl pkcs8 -in key.pem -out plain.pem`). CMS signatures are not made again.
+
+#### Another key type, another algorithm
+
+A key of another type than the one that signed can sign too, for example the RSA key of a CA for a
+certificate that was self-signed with an EC key. Such keys are listed after the others, ending in
+`…`. Choosing one opens the list of the algorithms it can make, the usual one first: RSA with
+PKCS#1 v1.5 padding and the hash the structure uses now, ECDSA with the hash that goes with the
+curve of the key. **Sign … under another algorithm…** opens the same list for a key that fits
+already, to change only the hash or the padding.
+
+enctree then writes the algorithm into the structure and signs the result:
+
+| Format | What is rewritten |
+| --- | --- |
+| Certificate, CRL | `signature` in the signed body and `signatureAlgorithm` beside it, then `signatureValue` |
+| Certification request | `signatureAlgorithm`, then `signature` |
+| JWS | `alg`, in the protected header if it is there, else in `header`; then the signature |
+| COSE | `alg` (label 1), in the protected header if it is there, else in the unprotected one; then the signature or tag |
+
+Nothing else changes. `issuer`, the authority key identifier, and header fields that name the old
+key (`kid`, `jwk`, `x5c`, `x5chain`) stay as they are: edit them yourself where they should follow.
+That is why a certificate that was self-signed is reported as signed with a key that is not the
+expected one. One `u` takes the algorithm and the signature back together.
+
+A JWS can move between any two algorithms, MACs included. In COSE a signature stays a signature and
+a MAC a MAC, because COSE_Sign1 and COSE_Mac0 are different structures. A structure whose algorithm
+enctree does not know (a certificate signed with ML-DSA, say) can be signed this way under one it
+does.
 
 ### Keys in r2
 
@@ -288,8 +317,9 @@ r2> api start
 In enctree:
 
 - `s`, then **Sign with a key in r2…** lists the keys in r2 that fit the algorithm (private keys,
-  or secret keys for a MAC such as a JWT with `HS256`), the expected one first. Type to filter the
-  list.
+  or secret keys for a MAC such as a JWT with `HS256`), the expected one first, then the keys of
+  another type, ending in `…`: those open the list of algorithms they can make, as above. Type to
+  filter the list. **Sign with a key in r2, under another algorithm…** opens that list for every key.
 - `V`, then **Check with a key in r2…** checks what enctree could not verify by itself with a key
   r2 holds: a public key, a certificate, or a secret key for a MAC (JWS `HS256`, COSE_Mac0). Ed448
   is verified this way too.

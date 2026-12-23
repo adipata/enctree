@@ -105,6 +105,9 @@ pub enum EditOp {
 pub struct Undo {
     pub op: EditOp,
     restore: Restore,
+    /// Part of one action with the operation taken back after it: the
+    /// two are taken back together.
+    linked: bool,
 }
 
 /// State put back along with an inverse operation.
@@ -896,6 +899,7 @@ impl Editor<'_> {
         };
         Ok(Applied {
             inverse: Undo {
+                linked: false,
                 op,
                 restore: Restore {
                     headers,
@@ -995,6 +999,7 @@ impl Editor<'_> {
         let now_at: TreePath = parent.iter().copied().chain([index]).collect();
         Ok(Applied {
             inverse: Undo {
+                linked: false,
                 op: EditOp::Move {
                     from: now_at.clone(),
                     parent: old_parent.to_vec(),
@@ -1095,6 +1100,9 @@ impl Editor<'_> {
 pub struct History {
     undo: Vec<Undo>,
     redo: Vec<Undo>,
+    /// The operation just taken back or applied again is part of an
+    /// action that has more.
+    more: bool,
 }
 
 /// Operations kept for undo; older ones are forgotten.
@@ -1108,6 +1116,19 @@ impl History {
         if self.undo.len() > HISTORY_LIMIT {
             self.undo.remove(0);
         }
+    }
+
+    /// Records an operation that was applied as part of one action
+    /// with the operation recorded before it: an undo takes both back.
+    pub fn record_linked(&mut self, mut inverse: Undo) {
+        inverse.linked = !self.undo.is_empty();
+        self.record(inverse);
+    }
+
+    /// Whether the last undo or redo was a part of an action that has
+    /// more parts: the caller goes on until this is false.
+    pub fn more(&self) -> bool {
+        self.more
     }
 
     pub fn can_undo(&self) -> bool {
@@ -1131,15 +1152,21 @@ impl History {
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.more = false;
     }
 
     /// Takes back the last operation. `Ok(None)` when there is none.
     pub fn undo(&mut self, editor: &Editor, doc: &mut Document) -> Result<Option<Applied>, String> {
         let Some(op) = self.undo.pop() else {
+            self.more = false;
             return Ok(None);
         };
         match editor.revert(doc, &op) {
-            Ok(applied) => {
+            Ok(mut applied) => {
+                // The parts of an action come back in the other order:
+                // each but the first met leads on to the one before it.
+                applied.inverse.linked = self.more;
+                self.more = op.linked;
                 self.redo.push(applied.inverse.clone());
                 Ok(Some(applied))
             }
@@ -1155,10 +1182,15 @@ impl History {
     /// Applies again what was last undone.
     pub fn redo(&mut self, editor: &Editor, doc: &mut Document) -> Result<Option<Applied>, String> {
         let Some(op) = self.redo.pop() else {
+            self.more = false;
             return Ok(None);
         };
         match editor.revert(doc, &op) {
-            Ok(applied) => {
+            Ok(mut applied) => {
+                // The parts of an action come back in the other order:
+                // each but the first met leads on to the one before it.
+                applied.inverse.linked = self.more;
+                self.more = op.linked;
                 self.undo.push(applied.inverse.clone());
                 Ok(Some(applied))
             }

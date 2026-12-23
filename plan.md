@@ -23,8 +23,9 @@ structured binary and text encodings. It starts with ASN.1 BER/DER and is built 
 
 **Non-goals (for now)**
 
-- Being a CA or signing tool. Editing a signed structure invalidates the signature; the tool reports
-  that, it does not re-sign.
+- Being a CA. Editing a signed structure invalidates the signature and the tool reports that.
+  Signing again with a key the user gives (`s`) was added later, see `src/sign/`; it can also
+  write another algorithm into the structure first, for a key of another type.
 - A full ASN.1 compiler. Built-in interpreters come first; user-supplied schemas come later.
 - Streaming files larger than memory.
 
