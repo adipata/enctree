@@ -23,8 +23,9 @@ structured binary and text encodings. It starts with ASN.1 BER/DER and is built 
 
 **Non-goals (for now)**
 
-- Being a CA or signing tool. Editing a signed structure invalidates the signature; the tool reports
-  that, it does not re-sign.
+- Being a CA. Editing a signed structure invalidates the signature and the tool reports that.
+  Signing again with a key the user gives (`s`) was added later, see `src/sign/`; it can also
+  write another algorithm into the structure first, for a key of another type.
 - A full ASN.1 compiler. Built-in interpreters come first; user-supplied schemas come later.
 - Streaming files larger than memory.
 
@@ -66,6 +67,9 @@ src/
     x509/ pkcs/ cms/ cose/ cwt/ jose/ kmip
     schema.rs        declarative schema tables shared by interpreters
   verify/            signature and MAC checks
+  crypto/            Signer and Verifier traits; RustCrypto checks, PKCS#8 keys,
+                     r2/ (client of r2's HTTP API)
+  sign/              signing again
   tui/               app state, panes, editors, key map, clipboard
 ```
 

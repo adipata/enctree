@@ -1149,10 +1149,10 @@ mod verification {
                 .contains("does NOT verify with the subject key")
         );
         // An algorithm this program does not have.
-        let doc = hex("d2 84 44a1013823 a0 40 40");
+        let doc = hex("d2 84 44a101382e a0 40 40");
         let (ok, message) = one(&f, &doc, &[COSE_KEY]);
         assert_eq!(ok, None);
-        assert!(message.ends_with("not checked: the algorithm ES512 is not supported"));
+        assert!(message.ends_with("not checked: the algorithm ES256K is not supported"));
         // A detached payload.
         let (_, message) = one(&f, &hex("d2 84 43a10126 a0 f6 40"), &[COSE_KEY]);
         assert!(message.contains("the payload is detached"));

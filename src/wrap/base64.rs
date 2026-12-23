@@ -71,9 +71,14 @@ fn decode(alphabet: &Alphabet, name: &str, text: &[u8]) -> Result<Vec<u8>, Trans
         .map_err(|e| TransformError::new(format!("not {name}: {e}")))
 }
 
-fn style(text: &[u8]) -> TextStyle {
+/// `padded` is what the alphabet usually goes with: text of a length
+/// that needs no padding does not say whether padding is written, and
+/// once an edit changes the length it has to be one or the other. PEM
+/// readers refuse Base64 without it; JOSE writes Base64url without.
+fn style(text: &[u8], padded: bool) -> TextStyle {
+    let characters = text.iter().filter(|b| !b.is_ascii_whitespace()).count();
     TextStyle {
-        padding: text.contains(&b'='),
+        padding: text.contains(&b'=') || (padded && characters % 4 == 0),
         ..line_style(text)
     }
 }
@@ -115,7 +120,7 @@ impl Transform for Base64 {
     }
 
     fn style(&self, text: &[u8]) -> TextStyle {
-        style(text)
+        style(text, true)
     }
 
     fn encode(&self, bytes: &[u8], style: &TextStyle) -> Vec<u8> {
@@ -141,7 +146,7 @@ impl Transform for Base64Url {
     }
 
     fn style(&self, text: &[u8]) -> TextStyle {
-        style(text)
+        style(text, false)
     }
 
     fn encode(&self, bytes: &[u8], style: &TextStyle) -> Vec<u8> {

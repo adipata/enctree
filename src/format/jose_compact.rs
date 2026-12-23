@@ -159,6 +159,10 @@ impl Format for JoseCompact {
             .collect()
     }
 
+    fn sites_by_position(&self) -> bool {
+        true
+    }
+
     fn type_name(&self, _doc: &Document, _id: NodeId) -> String {
         "segment".to_string()
     }
